@@ -1,0 +1,338 @@
+# ImoutoBench — 《妹！生活 ～単色～》跨引擎性能基准测试规范
+
+- **套件名称**：`ImoutoBench`
+- **规范版本**：v1.1
+- **制定日期**：2026-12-19
+- **适用范围**：重构版 `Imouto-Life-Monochrome`（Rust + Godot 4.7.2 GDExtension）与原版 PC（WOLF RPG Editor）及安卓官方移植版（HBOX RPG Maker MV）的跨引擎量化跑分对比
+- **核心原则**：同平台分组、黑盒零侵入采集、场景严格可复现、原始数据全量披露
+
+## 1. 测试目标与对比矩阵
+
+`ImoutoBench` 定义了一套可独立部署在专用跑分工作区的自动化测试标准，用于将重构版运行时与现有商业/原版发行物在**包体体积、启动与读档延迟、帧时间稳定性、内存与算力占用、移动端续航温控**五大维度上进行量化对比，并输出标准化的相对跑分。
+
+### 1.1 分组对比矩阵
+
+所有横向跑分必须严格在**同一硬件平台与操作系统内**进行，禁止将 PC 端与移动端指标混算：
+
+| 测试组 | 基准对照组（Baseline = 100 分） | 待测重构版（Candidate） | 可选扩展对照组 |
+| --- | --- | --- | --- |
+| **PC 组（Windows x64）** | 原版 **WOLF RPG Editor v2.x**（`Game.exe`，32 位 C++/DxLib/D3D9） | **Imouto-Life-Monochrome**（64 位原生 Rust + Godot 4.7.2 `gl_compatibility`） | C#/.NET 重构分支（LWSMF） |
+| **Android 组（arm64）** | HBOX 官方移植版 **RPG Maker MV**（Android WebView/Chromium + JS + PixiJS） | **Imouto-Life-Monochrome**（`arm64-v8a` 原生 Rust + Godot 4.7.2 `gl_compatibility`） | JoiPlay 运行 MV（如测需单独标注） |
+
+### 1.2 公平性硬约束
+
+1. **统一帧率上限**：三方引擎均锁定 **60 FPS**（对应 `godot/project.godot` 的 `run/max_fps=60` 与原版/MV 默认 60 FPS），关闭任何插帧、超频或第三方强解帧率插件。
+2. **统一画质与窗口口径**：
+   - PC 组默认在 **1024×576 原生窗口模式**下测核心基线；若额外测试全屏/高分屏无级缩放（如 1920×1080 或 2560×1440），须单独列为扩展组，不与原版定分辨率窗口混算。
+   - Android 组统一全屏横屏运行，记录设备原生分辨率与系统 DPI。
+3. **统一 Day 1 初始存档口径**：
+   - 四端均采用 **Day 1 初始进度**，确保复现门槛最低且画面图层与事件负载一致。
+   - **PC 原版、PC 重构版、Android 重构版**三端原生兼容，共用同一套 Day 1 `.sav` 存档：**Slot 1（Day 1 正常卧室）**与 **Slot 2（Day 1 深夜）**。
+   - **Android HBOX 版（RPG Maker MV）**使用等价进度的 **Day 1 正常卧室 `.rpgsave`（Slot 1）**；由于 HBOX 版机制限制**无法在深夜直接存档**，Android 组在执行深夜压测（S3b）时，统一由 Slot 1 读档后经不计时的前置步骤推进至 Day 1 深夜、待画面稳定后再开启采样窗口（重构版 Android 端同样可走前置推进或直接读 Slot 2，只要采样窗口起始状态与内存预热口径一致并在 `run_meta.json` 中注明即可；推荐 Android 组双端均从 Slot 1 推进至深夜以保持内存状态完全对称）。
+4. **黑盒零侵入**：严禁修改原版 WOLF 或 HBOX MV 的可执行文件、脚本或资源包；所有跨引擎对比指标均通过操作系统/图形层外部探针采集。
+
+## 2. 独立工作区目录规范
+
+建议新建独立工作区目录 `ImoutoBench/`，将测试脚本、配置、原始采样日志与生成报告解耦存放：
+
+```text
+ImoutoBench/
+├── README.md                  # ImoutoBench 工作区快速上手说明
+├── AGENTS.md                  # 本地编码 Agent 执行红线与验收约束
+├── docs/
+│   └── BENCHMARK_SPEC.md      # 本测试规范文档
+├── configs/
+│   ├── pc_targets.json        # PC 组被测可执行文件路径、进程名与窗口参数
+│   ├── android_targets.json   # Android 组包名、主 Activity、SurfaceFlinger 图层名
+│   └── scoring_weights.json   # 跑分归一化与权重配置
+├── fixtures/
+│   ├── saves/                 # Day 1 标准测试档（共用 .sav Slot1/Slot2 + HBOX .rpgsave Slot1，本地存放不入库）
+│   └── macros/                # 固定节奏输入回放脚本（AHK / adb input 序列）
+├── scripts/
+│   ├── pc/
+│   │   ├── run_pc_bench.py    # PC 端主控：拉起进程、调用 PresentMon + psutil 采样
+│   │   └── detect_tti.py      # 基于录屏/首帧像素差分的冷启动与读档耗时提取
+│   ├── android/
+│   │   ├── run_android_bench.py # Android 端主控：无线 ADB 采集帧、内存、功耗、温控
+│   │   └── battery_probe.py   # 电池电流/电压/温度节点自适应探测与单位校准
+│   └── report/
+│       ├── aggregate.py       # 原始 CSV/JSON 清洗、中位数/IQR 统计与跑分计算
+│       └── render_report.py   # 输出 Markdown 报告与对比图表
+├── raw_data/                  # 每次测试的原始落盘数据（按 <timestamp>_<platform>_<engine> 归档）
+└── reports/                   # 最终生成的对比报告与可视化图表
+```
+
+> **版本控制边界**：`.gitignore` 必须排除受版权保护的游戏本体、`fixtures/saves/`、`raw_data/` 下的大体积视频与完整 PresentMon CSV，仅将规范、脚本、配置模板与汇总报告纳入 Git 管理。
+
+## 3. 测试环境与噪声控制
+
+### 3.1 PC 组环境清场与记录项
+
+- **必录元数据**：CPU 型号、GPU 型号与驱动版本、物理内存容量与频率、Windows 版本号、显示器刷新率与缩放比例、存储介质类型（NVMe/SATA SSD）、PresentMon CLI 版本号。
+- **前测清场**：
+  1. 关闭高负载后台程序（尤其是 GPU 训练任务、录屏软件硬件编码冲突项、浏览器多标签页、杀毒软件实时扫描）。
+  2. 电源计划锁定为「高性能」或「平衡（插电）」，全程保持一致。
+  3. 明确区分**冷启动（Cold Start）**与**热启动（Warm Start）**：冷启动前需重启或使用 Sysinternals `RAMMap` 清空 Standby List；若无法清缓存，须在元数据中标注 `cache_state: "warm"`，确保所有引擎处于同一缓存状态。
+  4. **管理员权限**：运行 PresentMon CLI 必须使用管理员权限终端（或将当前账户加入 `Performance Log Users` 组），避免 ETW 权限拒绝或进程名显示 `<unknown>`。
+
+### 3.2 Android 组环境清场与记录项
+
+- **必录元数据**：手机型号、SoC 型号、RAM 容量、Android 版本、系统 Android System WebView / Chrome 版本号（直接决定 HBOX MV 性能）、屏幕刷新率（建议锁定 60 Hz 消除动态刷新率干扰）。
+- **前测清场**：
+  1. 屏幕刷新率默认强制锁定 **60 Hz**，亮度手动固定为 **50%**，关闭自动亮度、自适应刷新率与厂商“游戏加速/插帧”开关。采集器在刷新率偏离 `60 ± 2 Hz` 时默认阻断；仅在命令行显式传入 `--allow-non-60hz` 时允许继续，并须在 `run_meta.json` 记录偏差。自动亮度默认告警，`--strict-env` 时阻断。
+  2. 开启飞行模式（仅在无线 ADB 采样期间开启 Wi-Fi），清理全部后台应用。
+  3. **功耗测试必须拔除 USB 充电线**，提前通过 `adb tcpip 5555` 切换为无线 ADB 连接，避免充电电流污染电量计读数。
+  4. 每轮 S4 续航/温控测试前，静置设备使电池温度回落至 **≤ 32°C**（或记录起始温度差 ≤ 1°C）。
+
+## 4. 六大可量化维度与采集协议
+
+### 4.1 维度总览
+
+| 维度编号 | 维度名称 | 核心量化指标 | 优劣方向 | 是否计入横向总分 |
+| --- | --- | --- | --- | --- |
+| **D1** | 静态体积与资产效率 | 安装包体积 (MB)、落盘总占用 (MB) | 越小越好 | 可选（参考项 / 独立分项） |
+| **D2** | 启动与场景响应延迟 | 冷启动 TTI (ms)、读档耗时 (ms)、夜间 UI 展开耗时 (ms) | 越小越好 | 是（加载响应分） |
+| **D3** | 帧率稳定性与微卡顿 | 1% Low FPS、P99 Frame Time (ms)、Max Frame Time (ms)、掉帧率 (%) | FPS 越大越好 / 帧时越小越好 | 是（帧稳流畅分） |
+| **D4** | 系统资源占用 | 稳态/峰值 RAM 或 PSS (MB)、平均 CPU 占用 (%)、VRAM (MB) | 越小越好 | 是（资源效率分） |
+| **D5** | 移动端续航与温控 | 5 分钟平均功耗 (mW)、电池温升 ΔT (°C)、后段 1% Low 保持率 (%) | 功耗温升越小越好 | 是（仅 Android 组） |
+| **D6** | 引擎内部逻辑吞吐 | Headless 纯逻辑 ms/帧、等效逻辑 FPS、quad 构建耗时 (ms) | 越小越好 | 否（重构版附表） |
+
+### 4.2 各维度详细采集规范
+
+#### D1：静态体积与资产效率
+
+- **PC 组**：分别统计发行安装包/压缩包字节数与解压后运行目录总字节数（含游戏数据与运行时依赖，不含用户存档）。重构版需注明使用的媒体包规格（如 `standard-lossless` / `WOLFDLT1` v2），原版注明 `Data.wolf`（约 176 MB）与散装资源状态。
+- **Android 组**：统计安装包 APK 体积，以及安装并完成首次数据释放（staging）后 `adb shell dumpsys package <pkg>` 或 `du -sk` 统计的 App + Data 总磁盘占用。
+
+#### D2：启动与场景响应延迟
+
+由于不同引擎的“进程就绪”与“首帧可交互画面”存在明显时间差（例如 WebView 容器已启动但 JS/资源仍在白屏加载），严禁仅凭进程启动时间戳判停，统一采用**视觉首帧判定**：
+
+- **冷启动 TTI（Time to Interactive）**：
+  - **起点**：PC 为 `CreateProcess` 调用时间戳；Android 为 `adb shell am start -W` 发起时间戳（同步记录系统回报的 `TotalTime` 作为辅助参考）。
+  - **终点**：通过 60fps/120fps 录屏（PC 用独立低开销采集或外部高帧率拍摄，Android 用 `scrcpy` / `screenrecord`）逐帧比对预设的**标题画面稳定参考帧（ROI 区域均方误差低于阈值且连续 3 帧不变）**，计算首帧出现时间。
+- **读档耗时（Save Load Latency）**：
+  - **起点**：脚本发送“确认读取 Slot 1（Day 1 正常卧室）”按键/触控事件前记录的主机单调时钟时间戳；不得使用整个准备脚本的启动时间。
+  - **终点**：Day 1 卧室场景稳定参考帧首次出现的时间戳。
+- **重 UI 展开耗时（Night UI Latency）**：
+  - **起点**：进入 Day 1 深夜后，首次发送触发夜间互动 UI 输入事件前记录的主机单调时钟时间戳。
+  - **终点**：夜间 UI 面板完整绘制完毕的首帧时间戳。
+  - Android `scrcpy` 冷启动视频可能先包含竖屏桌面再旋转为目标横屏；与参考帧尺寸不一致的旋转前帧必须跳过并记录为未进入目标场景，不得拿来计算 SSIM 或终止整段分析。
+
+#### D3：帧率稳定性与微卡顿（Frame Pacing）
+
+- **PC 组采集**：使用 **Intel PresentMon CLI**（官方 GitHub Releases 独立单文件 `PresentMon-*-x64.exe`）按进程名抓取底层 SwapChain Present 事件（兼容原版 WOLF 的 D3D9 与 Godot 的 GLES3/DXGI），导出原始逐帧 CSV。
+  - 核心字段：统一以 **`msBetweenPresents`** 与 **`msBetweenDisplayChange`** 为主口径（OpenGL 应用在 PresentMon 中不完整支持 `CPUFramePacingStall` 等细分子项，不纳入对比）。
+  - 计算口径：剔除采样窗口首尾各 3 秒后，基于有效帧序列计算 `Avg FPS`、`1% Low FPS`（取最慢 1% 帧耗时的均值倒数）、`P99 Frame Time (ms)`、`Max Frame Time (ms)` 以及 `> 16.67 ms`、`> 33.33 ms` 帧占比。
+- **Android 组采集**：
+  - **首选**：**Perfetto** 抓取 `gfx`、`view`、`sched`、`freq`、`webview` trace，直接从 SurfaceFlinger `ActualTimeline` 提取每帧真实呈递间隔。
+  - **轻量替代**：先通过 `adb shell dumpsys SurfaceFlinger --list` 定位游戏渲染主图层（注意 HBOX MV 需确认其 WebView/SurfaceView 实际渲染图层名称），再用 `adb shell dumpsys SurfaceFlinger --latency "<layer>"` 周期性拉取 128 帧环形缓冲区的 `desiredPresentTime` / `actualPresentTime`（纳秒时间戳）拼接去重。
+  - **规避陷阱**：禁止单独使用 `dumpsys gfxinfo <pkg> framestats` 作为跨引擎帧率依据，因为 RPG Maker MV 运行在 WebView 独立合成层，UI 线程 `gfxinfo` 会漏掉 WebGL/Canvas 渲染掉帧。
+
+#### D4：系统资源占用
+
+- **PC 组**：使用 Python `psutil`（及 Windows PDH / `typeperf`）以 **1 Hz** 频率采集目标进程树（若存在多进程如启动器 + 子进程，须求和统计）：
+  - **内存**：`Private Working Set (MB)`（核心主指标）、`Commit Size (MB)`。
+  - **CPU**：进程 CPU 占用率（按全系统 0–100% 归一化，注明逻辑核心数）。
+  - **显存**：通过 Windows GPU Process Memory 计数器采集 `Dedicated Usage (MB)` 与 `Shared Usage (MB)`。
+- **Android 组**：以 **0.5 Hz（每 2 秒一次）** 执行资源采样；每次先用 `dumpsys activity processes` 找出由目标包 activity/service 绑定的 `sandboxed_process` / `privileged_process` WebView 渲染 PID，再对主进程与这些关联 PID 分别执行 `dumpsys meminfo <pid>` 并求和：
+  - 记录 **TOTAL PSS (MB)** 及关键分项：`Native Heap`、`Graphics`、`EGL mtrack`、`GL mtrack`、`Dalvik/ART`、`Unknown / Ashmem / WebView`（若有独立 WebView 渲染进程，须一并采集求和）。
+  - 同步用 `adb shell top -b -n 2 -d 1 -o PID,%CPU,ARGS` 的最终快照记录主进程与关联 WebView PID 的归一化 CPU 占用。隔离 UID 的 Chromium 沙盒进程不能仅靠包名或 `package_uid` 筛选，也不得误汇总其他 App 的 WebView 进程。
+
+#### D5：移动端续航与温控（Android 专属）
+
+- **采样方式**：拔除 USB 线，通过无线 ADB 每 **2 秒** 读取电池通道。优先读取 sysfs 节点：
+  - 电流：`/sys/class/power_supply/battery/current_now`
+  - 电压：`/sys/class/power_supply/battery/voltage_now`
+  - 温度：`/sys/class/power_supply/battery/temp`（通常为 0.1°C 整数）
+- **非 root 电量计通道**：仅当 sysfs 节点全部因权限不足不可读时，允许使用 `dumpsys battery` 的 `Charge counter`（µAh）、`voltage`（mV）、`temperature`（0.1°C）与 `status`，登记为 `power_source: "dumpsys_charge_counter"`。禁止在 `Charge counter` 为 0、采样期间无净变化或靠电量百分比粗估时产出功耗数据。
+- **单位与符号校准**：运行前必须通过 `battery_probe.py` 验证当前机型 `current_now` 的量纲（µA 或 mA）与放电正负号约定，统一换算为瞬时功耗：
+  $$P(t) = |I(t)| \times V(t) \quad (\text{单位：mW})$$
+- **`dumpsys_charge_counter` 换算**：在完整采样窗口内使用首尾 `Charge counter` 净消耗与各次读数平均电压：
+  $$P_{\mathrm{avg}} = \frac{(Q_{\mathrm{start}} - Q_{\mathrm{end}}) \times \bar{V} \times 3.6}{t_{\mathrm{seconds}}}$$
+  其中 `Q` 为 µAh、`V` 为 V、`t` 为秒，结果单位为 mW。该通道存在电量计步进量化（本机实测约 8 mAh）及系统更新延迟；桌面静置基线至少采集 120 秒并在 `power_diagnostics.idle_power_duration_seconds` 如实记录。正式 S4 窗口为 300 秒（5 分钟），报告须同时披露短窗带来的步进量化不确定度以及不覆盖超过 5 分钟的长时热降频。不得将该通道与 sysfs 瞬时功耗样本混用。
+- **核心输出**：
+  - 5 分钟平均整机功耗 $\bar{P}$ (mW)（扣除同亮度同飞行模式下的桌面静置底噪功耗 $P_{\text{idle}}$，同时保留“整机绝对功耗”与“净增量功耗”两列）。
+  - 电池温升 $\Delta T = T_{\text{end}} - T_{\text{start}}$ (°C) 与峰值温度 $T_{\max}$ (°C)。
+  - 温控衰减比：将 300 秒正式窗口对半分为前 150 秒与后 150 秒，计算后 150 秒 1% Low FPS / 前 150 秒 1% Low FPS。
+
+#### D6：重构版内部微基准（附表）
+
+直接复用主仓库现有 headless 性能基线入口，作为重构版底层引擎算力天花板的补充证明：
+
+```bash
+WOLF_DATA_ROOT=<path/to/Data> cargo test --release -p wolf-game --test m3_perf_baseline -- --nocapture
+```
+
+记录场景 A（boot→标题）、B（读档卧室）、C（CE251 就寝）、D（CE245 菜单）、E（夜间互动 UI）、F（引擎空转地板）的中位 `ms/帧`、等效 FPS 及 `picture_quads` / `tile_quads` / `text_quads` 耗时。注意注明本次运行为 `--release`（区别于 `docs/milestones/M4_PERF.md` 中的 debug/test 基线）。
+
+## 5. 标准化测试剧本（Workloads）
+
+每个引擎版本必须完整执行以下固定场景。**S1、S2、S3a、S3b 各重复执行 3 轮**（每轮彻底重启进程），取 3 轮的**中位数（Median）**作为最终成绩；若 3 轮极差超过中位数的 **15%**，则追加 2 轮并标记环境抖动告警。**S4 执行 2 轮**取均值（需间隔充分降温）。
+
+| 剧本 ID | 场景名称 | 适用平台 | 前置存档入口 | 有效采样时长 | 操作序列与观测重点 |
+| --- | --- | --- | --- | --- | --- |
+| **S1** | 冷启动 + 标题空载 | PC / Android | 无 | 启动阶段 + 30s | 杀进程 → 计时启动至标题首帧稳定（测 TTI）→ 静置 30s（测内存地板、空载 CPU、空载帧稳） |
+| **S2** | Day 1 卧室读档 + 稳态 | PC / Android | **Slot 1**（Day 1 正常卧室） | 读档阶段 + 60s | 标题进读档 → 读取 Slot 1 并计时至卧室首帧稳定 → 静置 60s（测读档延迟、稳态 RAM/PSS、VRAM） |
+| **S3a** | 白天卧室高频交互压测 | PC / Android | **Slot 1**（Day 1 正常卧室） | 60s | 读档进卧室稳定后，按固定脚本每 2 秒循环：打开主菜单 → 切换页签 → 触发日常对话/翻页 → 返回卧室（测常规交互 1% Low FPS、P99 帧时间与峰值内存） |
+| **S3b** | 深夜互动 UI 压测 | PC / Android | PC 组：**Slot 2**（Day 1 深夜）；Android 组：**Slot 1 推进至深夜**（推进阶段不计时） | 60s | 进入 Day 1 深夜画面稳定 3 秒后开启采样，反复触发/操作/关闭夜间互动 UI（测全作最重 UI 合成负载下的展开耗时、1% Low FPS、P99/Max 帧耗时与 GC/解码毛刺） |
+| **S4** | 连续巡航续航与温控 | Android | **Slot 1**（Day 1 正常卧室） | 300s（5 分钟） | 无线 ADB 拔线状态，从 Slot 1 进入卧室后持续运行 5 分钟（静置或固定节奏交互），采样电池功耗、温升与后段帧率衰减 |
+
+## 6. 原始数据与汇总 Schema 规范
+
+所有采集脚本在 `raw_data/<run_id>/` 下必须输出统一格式的元数据与汇总 JSON，确保 `aggregate.py` 与 `render_report.py` 可以跨引擎自动对齐。
+
+### 6.1 `run_meta.json`（单次运行元数据）
+
+```json
+{
+  "suite": "ImoutoBench",
+  "spec_version": "1.1",
+  "run_id": "20261219_170000_android_ilm_s3b_r1",
+  "timestamp_utc": "2026-12-19T08:00:00Z",
+  "platform_group": "android",
+  "engine_id": "imouto_life_monochrome",
+  "engine_version": "v0.1.4-6e342038",
+  "workload_id": "S3b",
+  "save_entry": "day1_slot1_advance_to_midnight",
+  "round_index": 1,
+  "cache_state": "cold",
+  "device": {
+    "model": "[Device Model]",
+    "soc_or_cpu": "[CPU / SoC]",
+    "gpu": "[GPU]",
+    "ram_gb": 16,
+    "os_version": "[OS Version]",
+    "webview_version": "[WebView Version or null]",
+    "display_resolution": "2400x1080",
+    "refresh_rate_hz": 60,
+    "brightness_pct": 50
+  }
+}
+```
+
+Android `collection` 段必须保留采集环境与实际通道证据，至少包括：
+
+```json
+{
+  "collection": {
+    "android_environment": {
+      "refresh_rate_hz": 60,
+      "brightness_mode": "manual"
+    },
+    "environment_deviations": {
+      "non_60hz_allowed": false,
+      "automatic_brightness_allowed": false
+    },
+    "d2_capture_backend": "scrcpy",
+    "power_source": "dumpsys_charge_counter",
+    "power_diagnostics": {
+      "idle_power_duration_seconds": 120,
+      "charge_counter": {
+        "consumed_uah": 240000,
+        "avg_voltage_v": 3.91,
+        "avg_power_mw": 1040.0
+      }
+    }
+  }
+}
+```
+
+若使用 `dumpsys_charge_counter`，精度披露必须写明 µAh/mV/0.1°C 原始单位、电量计步进量化、基线长度及温度来源；若使用 `--allow-non-60hz` 或非手动亮度，必须在 `environment_deviations` 中保留偏差标记，不得用 60 Hz/手动亮度默认值覆盖实际采集环境。
+
+### 6.2 `summary_metrics.json`（清洗后的单轮指标）
+
+```json
+{
+  "suite": "ImoutoBench",
+  "run_id": "20261219_170000_android_ilm_s3b_r1",
+  "storage": {
+    "package_mb": null,
+    "installed_total_mb": null
+  },
+  "latency_ms": {
+    "cold_start_tti": null,
+    "save_load": null,
+    "night_ui_open": null
+  },
+  "frame_pacing": {
+    "sample_frames": 3590,
+    "avg_fps": 59.94,
+    "low_1pct_fps": 57.8,
+    "p95_frame_ms": 16.9,
+    "p99_frame_ms": 17.4,
+    "max_frame_ms": 21.3,
+    "jank_gt_16_67ms_pct": 0.8,
+    "jank_gt_33_33ms_pct": 0.0
+  },
+  "resources": {
+    "ram_or_pss_median_mb": 142.5,
+    "ram_or_pss_peak_mb": 168.0,
+    "vram_median_mb": null,
+    "cpu_avg_pct": 6.4
+  },
+  "power_thermal": {
+    "duration_sec": 300,
+    "avg_power_mw": 1450.0,
+    "net_power_mw": 980.0,
+    "temp_start_c": 30.2,
+    "temp_end_c": 34.1,
+    "temp_delta_c": 3.9,
+    "temp_peak_c": 34.4,
+    "late_1pct_fps_ratio": 0.99
+  }
+}
+```
+
+## 7. 跑分归一化与综合评分算法
+
+为提供直观的跨引擎对比视图，`ImoutoBench` 采用**相对基准分 + 加权几何平均**算法（与 SPEC / Geekbench 同源，保证乘除对称性且不受单一量纲支配）。
+
+### 7.1 单项得分换算
+
+在每个平台分组内，将对照组（PC 组为原版 WOLF，Android 组为 HBOX MV）的各项中位数基准值设为 $B_i$，重构版中位数为 $C_i$：
+
+- **越小越好的指标**（耗时、P99 帧时间、内存、CPU、功耗、包体）：
+  $$S_i = 100 \times \frac{B_i}{\max(C_i,\ \epsilon_i)}$$
+- **越大越好的指标**（1% Low FPS）：
+  $$S_i = 100 \times \frac{C_i}{\max(B_i,\ \epsilon_i)}$$
+
+其中 $\epsilon_i$ 为防除零地板值（例如耗时取 `1.0 ms`、内存取 `1.0 MB`、FPS 取 `1.0`）。为防止极端毛刺导致单一项爆炸扭曲总分，可对单项得分设置合理上限（例如上限 `1000` 分，并在报告中标注是否触发封顶）。
+
+### 7.2 子项分与综合总分
+
+每个子项的得分为其包含指标得分的几何平均；综合总分为各子项得分的加权几何平均：
+
+$$\text{ImoutoBench Score} = \exp\left(\frac{\sum_k w_k \ln(\text{SubScore}_k)}{\sum_k w_k}\right)$$
+
+**推荐默认权重分配**：
+
+| 子项类别 | 包含核心指标 | PC 组权重 | Android 组权重 |
+| --- | --- | ---: | ---: |
+| **加载响应分（Load）** | S1 冷启动 TTI、S2 读档耗时、S3b 夜间 UI 展开耗时 | 30% | 25% |
+| **帧稳流畅分（Smoothness）** | S3a/S3b 1% Low FPS、S3a/S3b P99 帧时间、S2 P99 帧时间 | 40% | 30% |
+| **资源效率分（Efficiency）** | S2 稳态 RAM/PSS、S3b 峰值 RAM/PSS、S3b 平均 CPU 占用 | 30% | 20% |
+| **续航温控分（Power & Thermal）** | S4 净平均功耗 (mW)、S4 电池温升 ΔT (°C) | — | 25% |
+
+> 说明：静态体积（D1）与内部微基准（D6）默认单独以对比卡片展示，不混入运行时性能总分，避免“静态压缩率”掩盖实时运行表现。
+
+## 8. 常见避坑清单与发布披露要求
+
+### 8.1 测量失真避坑清单
+
+1. **Windows 缓存污染**：连续测同一程序两次，第二次加载因 OS 文件缓存命中会快数倍；冷启动对比必须统一缓存状态。
+2. **PresentMon 权限与 OpenGL 口径**：PresentMon CLI 需在管理员权限下运行，否则可能无法解析 `--process_name`；OpenGL 应用仅采信 `msBetweenPresents` / `msBetweenDisplayChange`。
+3. **DPI 与分辨率错配**：Windows 125%/150% 缩放下，原版 WOLF 可能被系统位图拉伸，而 Godot 启用 `allow_hidpi=true` 原生高分渲染；测核心基线时须统一记录实际渲染分辨率。
+4. **Android `gfxinfo` 漏帧**：绝对不要拿 `gfxinfo` 的结果直接对比 Godot 与 HBOX MV，必须使用 SurfaceFlinger 合成层时间戳或 Perfetto。
+5. **USB 供电干扰功耗**：插着数据线读 `current_now` 得到的是充放电净电流而非真实耗电，S4 场景必须纯电池 + 无线 ADB。
+6. **系统 WebView 版本漂移**：Android 端测试跨天进行时，若系统自动更新了 WebView，可能导致 HBOX MV 成绩变化，须锁定并在 `run_meta.json` 记录 WebView 版本号。
+7. **S3b 前置推进隔离**：Android 组由 Slot 1 推进至 Day 1 深夜的过程严禁混入帧率与耗时统计，必须等深夜画面稳定 3 秒后再启动 60s 采样窗口。
+
+### 8.2 报告发布必备披露项
+
+任何对外发布（GitHub README、Release Notes 或社区测评）的 `ImoutoBench` 跑分结果，必须同时附带以下四项，缺一不可：
+
+1. **完整软硬件环境表**（含 OS、驱动/WebView 版本、屏幕亮度与刷新率）。
+2. **原始实测中位数与波动范围**（3 轮的中位数 + 最小/最大值，禁止只放归一化总分）。
+3. **测试脚本与配置版本号**（对应的 Git commit hash 或 `scoring_weights.json` 摘要）。
+4. **已知偏差声明**（含 S3b 存档入口差异说明、以及任何音画或温控降频异常记录）。

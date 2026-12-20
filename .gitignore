@@ -1,0 +1,46 @@
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Local target configurations may contain private machine paths or device identifiers.
+/configs/pc_targets.json
+/configs/android_targets.json
+/configs/*.local.json
+
+# Copyrighted game data, saves, executables, and runtime assets.
+/fixtures/saves/
+/games/
+/game/
+/builds/
+*.exe
+*.dll
+*.pck
+*.wolf
+*.sav
+*.rpgsave
+*.zip
+
+# Large or machine-specific source captures.
+/raw_data/
+*.mp4
+*.mkv
+*.mov
+*.presentmon.csv
+PresentMon*.csv
+!/tests/fixtures/presentmon_*.csv
+
+# Generated reports, charts and aggregated results stay local (not published).
+/reports/
+
+# Internal planning / handoff / work-order documents stay local (not published).
+/docs/agent_workorder_*.md
+/docs/HANDOFF_*.md
+/docs/CLOUD_HANDOFF.md
+/imoutolife/

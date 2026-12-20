@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "note": "Foreground-verified profiles using keyboard, pointer, and right-click actions. Candidate sequences remain unverified until a supervised runtime calibration sets verified=true in a local override.",
+  "profiles": {
+    "wolf_original": {
+      "S2_prepare": {
+        "verified": true,
+        "steps": [
+          {"action": "sleep", "seconds": 5.0, "label": "wait for title menu before input"},
+          {"action": "key", "name": "ENTER", "label": "continue to load menu"},
+          {"action": "sleep", "seconds": 0.8},
+          {"action": "key", "name": "UP", "label": "select slot 1"},
+          {"action": "sleep", "seconds": 0.4},
+          {"action": "key", "name": "ENTER", "d2_event": "save_load", "label": "load slot 1"},
+          {"action": "sleep", "seconds": 4.0}
+        ]
+      },
+      "S3a_prepare": {
+        "verified": true,
+        "steps": [
+          {"action": "sleep", "seconds": 5.0, "label": "wait for title menu before input"},
+          {"action": "key", "name": "ENTER", "label": "continue to load menu"},
+          {"action": "sleep", "seconds": 0.8},
+          {"action": "key", "name": "UP", "label": "select slot 1"},
+          {"action": "sleep", "seconds": 0.4},
+          {"action": "key", "name": "ENTER", "d2_event": "save_load", "label": "load slot 1"},
+          {"action": "sleep", "seconds": 4.0}
+        ]
+      },
+      "S3b_prepare": {
+        "verified": true,
+        "steps": [
+          {"action": "sleep", "seconds": 5.0, "label": "wait for title menu before input"},
+          {"action": "key", "name": "ENTER", "label": "continue to load menu"},
+          {"action": "sleep", "seconds": 0.8},
+          {"action": "key", "name": "ENTER", "label": "load slot 2"},
+          {"action": "sleep", "seconds": 4.0},
+          {"action": "click", "at": [0.107421875, 0.555555556], "label": "click sleeping sister"},
+          {"action": "sleep", "seconds": 1.2},
+          {"action": "key", "name": "ENTER", "label": "reveal prank choice"},
+          {"action": "sleep", "seconds": 0.8},
+          {"action": "key", "name": "ENTER", "label": "choose prank"},
+          {"action": "sleep", "seconds": 1.5},
+          {"action": "key", "name": "ENTER", "d2_event": "night_ui_open", "label": "advance line to night ui"},
+          {"action": "sleep", "seconds": 1.5},
+          {"action": "click", "at": [0.791015625, 0.486111111], "label": "close night ui tutorial overlay"},
+          {"action": "sleep", "seconds": 0.5},
+          {"action": "right_click", "label": "return to base night ui after overlay click"},
+          {"action": "sleep", "seconds": 0.2}
+        ]
+      },
+      "s3a_loop": {
+        "verified": true,
+        "period_seconds": 2.0,
+        "steps": [
+          {"action": "click", "at": [0.048828125, 0.9375], "label": "open save menu"},
+          {"action": "sleep", "seconds": 0.45},
+          {"action": "key", "name": "RIGHT", "label": "flip save page"},
+          {"action": "sleep", "seconds": 0.25},
+          {"action": "key", "name": "X", "label": "close save menu"},
+          {"action": "sleep", "seconds": 0.3}
+        ]
+      },
+      "s3b_loop": {
+        "verified": true,
+        "period_seconds": 2.0,
+        "steps": [
+          {"action": "click", "at": [0.791015625, 0.486111111], "label": "open touch submenu"},
+          {"action": "sleep", "seconds": 0.3},
+          {"action": "click", "at": [0.859375, 0.489583333], "label": "select chest commands"},
+          {"action": "sleep", "seconds": 0.3},
+          {"action": "right_click", "label": "back to chest submenu"},
+          {"action": "sleep", "seconds": 0.2},
+          {"action": "right_click", "label": "back to base night ui"},
+          {"action": "sleep", "seconds": 0.2}
+        ]
+      }
+    },
+    "imouto_life_monochrome": {
+      "S2_prepare": {
+        "verified": true,
+        "steps": [
+          {"action": "sleep", "seconds": 5.0, "label": "wait for title menu before input"},
+          {"action": "click", "at": [0.1171875, 0.8298611], "label": "title continue"},
+          {"action": "sleep", "seconds": 0.8},
+          {"action": "click", "at": [0.29296875, 0.2430556], "label": "select slot 1"},
+          {"action": "sleep", "seconds": 0.5},
+          {"action": "click", "at": [0.4052734, 0.625], "d2_event": "save_load", "label": "confirm load slot 1"},
+          {"action": "sleep", "seconds": 4.0}
+        ]
+      },
+      "S3a_prepare": {
+        "verified": true,
+        "steps": [
+          {"action": "sleep", "seconds": 5.0, "label": "wait for title menu before input"},
+          {"action": "click", "at": [0.1171875, 0.8298611], "label": "title continue"},
+          {"action": "sleep", "seconds": 0.8},
+          {"action": "click", "at": [0.29296875, 0.2430556], "label": "select slot 1"},
+          {"action": "sleep", "seconds": 0.5},
+          {"action": "click", "at": [0.4052734, 0.625], "d2_event": "save_load", "label": "confirm load slot 1"},
+          {"action": "sleep", "seconds": 4.0}
+        ]
+      },
+      "S3b_prepare": {
+        "verified": true,
+        "steps": [
+          {"action": "sleep", "seconds": 5.0, "label": "wait for title menu before input"},
+          {"action": "click", "at": [0.1171875, 0.8298611], "label": "title continue"},
+          {"action": "sleep", "seconds": 0.8},
+          {"action": "click", "at": [0.29296875, 0.444444444], "label": "select slot 2"},
+          {"action": "sleep", "seconds": 0.5},
+          {"action": "click", "at": [0.4052734, 0.625], "label": "confirm load slot 2"},
+          {"action": "sleep", "seconds": 4.0},
+          {"action": "click", "at": [0.107421875, 0.555555556], "label": "click sleeping sister"},
+          {"action": "sleep", "seconds": 1.2},
+          {"action": "key", "name": "Z", "d2_event": "night_ui_open", "label": "choose prank"},
+          {"action": "sleep", "seconds": 1.5},
+          {"action": "click", "at": [0.791015625, 0.486111111], "label": "close night ui tutorial overlay"},
+          {"action": "sleep", "seconds": 0.5}
+        ]
+      },
+      "s3a_loop": {
+        "verified": true,
+        "period_seconds": 2.0,
+        "steps": [
+          {"action": "click", "at": [0.048828125, 0.9375], "label": "open save menu"},
+          {"action": "sleep", "seconds": 0.5},
+          {"action": "key", "name": "RIGHT", "label": "flip save page"},
+          {"action": "sleep", "seconds": 0.25},
+          {"action": "key", "name": "X", "label": "close save menu"},
+          {"action": "sleep", "seconds": 0.3}
+        ]
+      },
+      "s3b_loop": {
+        "verified": true,
+        "period_seconds": 2.0,
+        "steps": [
+          {"action": "click", "at": [0.791015625, 0.486111111], "label": "open touch submenu"},
+          {"action": "sleep", "seconds": 0.3},
+          {"action": "click", "at": [0.859375, 0.489583333], "label": "select chest commands"},
+          {"action": "sleep", "seconds": 0.3},
+          {"action": "right_click", "label": "back to chest submenu"},
+          {"action": "sleep", "seconds": 0.2},
+          {"action": "right_click", "label": "back to base night ui"},
+          {"action": "sleep", "seconds": 0.2}
+        ]
+      }
+    }
+  }
+}

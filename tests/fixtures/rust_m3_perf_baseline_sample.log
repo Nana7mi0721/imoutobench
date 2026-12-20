@@ -1,0 +1,14 @@
+running 1 test
+A boot -> title settle: 3 run(s) over 300 frames, median 0.047 ms/frame
+B loaded bedroom: 3 run(s) over 600 frames, median 0.021 ms/frame
+C CE251 sleep run: 3 run(s) over 400 frames, median 0.019 ms/frame
+
+scenario                 frames  min ms/frame   med ms/frame    med fps med inst/fr  setup ms  text ms  pics ms tiles ms  iter ms   pics text pics  quads  peak  live  spr qds tile qds
+A boot -> title settle      300         0.046          0.047      21503       138.6     40.26    0.000    0.003    0.172   0.0000      4         0      0     8     3        4    19080
+B loaded bedroom            600         0.021          0.021      47693       212.2     46.77    0.020    0.012    0.000   0.0001     55        34     15     4     3        6        0
+C CE251 sleep run           400         0.019          0.019      52307         1.1     40.03    0.000    0.002    0.000   0.0000      4         0      0     1     1        3        0
+D night menu CE245          120         0.032          0.033      30400       213.3     44.89    0.020    0.012    0.000   0.0001     55        34     19     5     4        6        0
+E night interaction UI      180         0.081          0.083      11977       746.9     87.72    0.022    0.029    0.255   0.0001     91        38     18    20    16       28    27648
+F engine floor              600         0.015          0.016      63801       122.1     40.90    0.000    0.000    0.000   0.0000      0         0      0     7     1        0        0
+
+test m4_perf_baseline ... ok

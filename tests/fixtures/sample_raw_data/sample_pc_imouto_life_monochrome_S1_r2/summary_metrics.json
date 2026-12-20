@@ -1,0 +1,39 @@
+{
+  "suite": "ImoutoBench",
+  "run_id": "sample_pc_imouto_life_monochrome_S1_r2",
+  "storage": {
+    "package_mb": 120.0,
+    "installed_total_mb": 155.0
+  },
+  "latency_ms": {
+    "cold_start_tti": 1250.0,
+    "save_load": null,
+    "night_ui_open": null
+  },
+  "frame_pacing": {
+    "sample_frames": 1800,
+    "avg_fps": 59.9,
+    "low_1pct_fps": 59.0,
+    "p95_frame_ms": 16.8,
+    "p99_frame_ms": 17.2,
+    "max_frame_ms": 20.0,
+    "jank_gt_16_67ms_pct": 0.3,
+    "jank_gt_33_33ms_pct": 0.0
+  },
+  "resources": {
+    "ram_or_pss_median_mb": 210.0,
+    "ram_or_pss_peak_mb": 225.0,
+    "vram_median_mb": 85.0,
+    "cpu_avg_pct": 4.0
+  },
+  "power_thermal": {
+    "duration_sec": null,
+    "avg_power_mw": null,
+    "net_power_mw": null,
+    "temp_start_c": null,
+    "temp_end_c": null,
+    "temp_delta_c": null,
+    "temp_peak_c": null,
+    "late_1pct_fps_ratio": null
+  }
+}

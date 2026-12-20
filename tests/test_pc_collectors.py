@@ -1,0 +1,430 @@
+from __future__ import annotations
+
+import csv
+from dataclasses import replace
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+import scripts.pc.detect_tti as detect_tti_module
+
+from scripts.pc.detect_tti import (
+    Roi,
+    StableFrameNotFoundError,
+    TtiDetectionError,
+    detect_stable_reference,
+)
+from scripts.pc.presentmon_parser import (
+    PresentMonParseError,
+    analyze_presentmon_csv,
+)
+from scripts.pc.run_pc_bench import (
+    PRESENTMON_EXIT_GRACE_SECONDS,
+    PRESENTMON_STARTUP_WAIT_SECONDS,
+    PRESENTMON_TIMED_STOP_MARGIN_SECONDS,
+    PreflightError,
+    _ensure_scripts_for_workload,
+    _presentmon_timed_duration,
+    check_runtime_preconditions,
+    load_pc_config,
+    parse_args,
+    parse_typeperf_vram_csv,
+)
+from scripts.pc.storage_probe import MB_DIVISOR, probe_storage
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+PRESENTMON_SAMPLE = (
+    ROOT_DIR
+    / "tests"
+    / "fixtures"
+    / "presentmon_v2_6_1_v1_metrics_sample.csv"
+)
+
+
+def test_presentmon_timed_stop_finishes_within_exit_grace() -> None:
+    capture_seconds = 36.0
+    timed_duration = _presentmon_timed_duration(capture_seconds)
+    target_exit_offset = PRESENTMON_STARTUP_WAIT_SECONDS + capture_seconds
+    assert timed_duration - target_exit_offset == pytest.approx(
+        PRESENTMON_TIMED_STOP_MARGIN_SECONDS
+    )
+    assert PRESENTMON_EXIT_GRACE_SECONDS > PRESENTMON_TIMED_STOP_MARGIN_SECONDS
+
+
+def test_list_running_presentmon_sessions_parses_logman_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.pc.run_pc_bench as run_pc_bench_module
+
+    class Completed:
+        returncode = 0
+        stdout = (
+            "Data Collector Set                      Type                          Status\n"
+            "NT Kernel Logger                        Trace                         Running\n"
+            "ImoutoBench_20261219_162923_x_S2_r1_22df29bd Trace                   Running\n"
+        )
+
+    monkeypatch.setattr(
+        run_pc_bench_module.shutil, "which", lambda name: "logman"
+    )
+    monkeypatch.setattr(
+        run_pc_bench_module.subprocess,
+        "run",
+        lambda *args, **kwargs: Completed(),
+    )
+    assert run_pc_bench_module._list_running_presentmon_sessions() == [
+        "ImoutoBench_20261219_162923_x_S2_r1_22df29bd"
+    ]
+
+
+def test_stale_presentmon_sessions_block_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.pc.run_pc_bench as run_pc_bench_module
+
+    monkeypatch.setattr(
+        run_pc_bench_module,
+        "_list_running_presentmon_sessions",
+        lambda: ["ImoutoBench_stale_session"],
+    )
+    with pytest.raises(
+        run_pc_bench_module.PcBenchError,
+        match="stale PresentMon ETW session",
+    ):
+        run_pc_bench_module._ensure_no_running_presentmon_sessions()
+
+
+def test_presentmon_v2_6_sample_trim_and_percentiles() -> None:
+    analysis = analyze_presentmon_csv(PRESENTMON_SAMPLE, trim_seconds=3.0)
+    metrics = analysis.metrics
+
+    assert analysis.interval_column == "msBetweenPresents"
+    assert analysis.time_column == "TimeInSeconds"
+    assert analysis.total_rows == 1001
+    assert analysis.rows_in_window == 401
+    assert analysis.dropped_rows_removed == 1
+    assert analysis.trimmed_rows == 600
+    assert metrics["sample_frames"] == 400
+    assert metrics["avg_fps"] == pytest.approx(92.5925925925926)
+    assert metrics["low_1pct_fps"] == pytest.approx(20.0)
+    assert metrics["p95_frame_ms"] == pytest.approx(10.0)
+    assert metrics["p99_frame_ms"] == pytest.approx(50.0)
+    assert metrics["max_frame_ms"] == pytest.approx(50.0)
+    assert metrics["jank_gt_16_67ms_pct"] == pytest.approx(2.0)
+    assert metrics["jank_gt_33_33ms_pct"] == pytest.approx(2.0)
+
+
+def test_presentmon_supports_mixed_case_and_display_fallback(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "mixed_case.csv"
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["timeinseconds", "msbetweendisplaychange", "dropped"])
+        for second in range(11):
+            writer.writerow([second, 20.0, "0"])
+
+    analysis = analyze_presentmon_csv(path, trim_seconds=2.0)
+    assert analysis.interval_column == "msbetweendisplaychange"
+    assert analysis.time_column == "timeinseconds"
+    assert analysis.metrics["sample_frames"] == 7
+    assert analysis.metrics["avg_fps"] == pytest.approx(50.0)
+    assert analysis.metrics["p99_frame_ms"] == pytest.approx(20.0)
+
+
+def test_presentmon_supports_v2_metrics_and_displayed_time_drops(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "v2_metrics.csv"
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["CPUStartTime", "FrameTime", "DisplayedTime"])
+        for second in range(11):
+            displayed = "NA" if second == 5 else "16.666667"
+            writer.writerow([second * 1000, 16.666667, displayed])
+
+    analysis = analyze_presentmon_csv(path, trim_seconds=3.0)
+    assert analysis.interval_column == "FrameTime"
+    assert analysis.dropped_rows_removed == 1
+    assert analysis.metrics["sample_frames"] == 4
+    assert analysis.metrics["avg_fps"] == pytest.approx(60.0, rel=1e-5)
+
+
+def test_presentmon_rejects_missing_interval_columns(tmp_path: Path) -> None:
+    path = tmp_path / "missing.csv"
+    path.write_text(
+        "Application,TimeInSeconds\nGame.exe,0.0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(PresentMonParseError, match="interval columns"):
+        analyze_presentmon_csv(path)
+
+
+def test_storage_probe_excludes_save_and_extra_directories(
+    tmp_path: Path,
+) -> None:
+    install_dir = tmp_path / "game"
+    (install_dir / "assets").mkdir(parents=True)
+    (install_dir / "SaveData").mkdir()
+    (install_dir / "logs").mkdir()
+    (install_dir / "Game.exe").write_bytes(b"a" * 1024)
+    (install_dir / "assets" / "data.bin").write_bytes(b"b" * 2048)
+    (install_dir / "SaveData" / "slot1.sav").write_bytes(b"s" * 10_000)
+    (install_dir / "logs" / "trace.log").write_bytes(b"l" * 4096)
+    package = tmp_path / "package.zip"
+    package.write_bytes(b"p" * 512)
+
+    result = probe_storage(package, install_dir, excluded_directories=["logs"])
+    assert result.package_bytes == 512
+    assert result.installed_total_bytes == 3072
+    assert result.files_counted == 2
+    assert result.package_mb == pytest.approx(512 / MB_DIVISOR)
+    assert result.installed_total_mb == pytest.approx(3072 / MB_DIVISOR)
+    assert result.excluded_directories == ("SaveData", "logs")
+
+
+def _write_video(
+    path: Path,
+    frames: list[np.ndarray],
+    fps: float = 30.0,
+) -> None:
+    height, width = frames[0].shape[:2]
+    writer = cv2.VideoWriter(
+        str(path),
+        cv2.VideoWriter_fourcc(*"MJPG"),
+        fps,
+        (width, height),
+    )
+    assert writer.isOpened()
+    try:
+        for frame in frames:
+            writer.write(frame)
+    finally:
+        writer.release()
+
+
+def _tti_frames() -> tuple[list[np.ndarray], np.ndarray]:
+    height, width = 120, 160
+    background = np.full((height, width, 3), 35, dtype=np.uint8)
+    target = background.copy()
+    target[20:90, 20:120] = (215, 180, 40)
+    target[30:50, 30:110] = (30, 70, 220)
+    target[58:78, 45:95] = (240, 240, 240)
+
+    frames: list[np.ndarray] = []
+    for index in range(60):
+        frame = background.copy()
+        if index >= 16:
+            frame = target.copy()
+        border = (index * 37) % 256
+        frame[:8, :] = border
+        frame[-8:, :] = 255 - border
+        frames.append(frame)
+    return frames, target
+
+
+def test_detect_tti_synthetic_video_with_roi_is_within_one_frame(
+    tmp_path: Path,
+) -> None:
+    frames, reference = _tti_frames()
+    video_path = tmp_path / "tti.avi"
+    reference_path = tmp_path / "reference.png"
+    _write_video(video_path, frames)
+    assert cv2.imwrite(str(reference_path), reference)
+
+    result = detect_stable_reference(
+        video_path,
+        reference_path,
+        roi=Roi(x=20, y=20, width=100, height=70),
+        mse_threshold=120.0,
+        ssim_threshold=0.97,
+        consecutive_frames=3,
+        event_start_ms=100.0,
+    )
+
+    assert abs(result.detected_frame_index - 16) <= 1
+    expected_timestamp_ms = 16 * 1000.0 / 30.0
+    assert result.detected_timestamp_ms == pytest.approx(
+        expected_timestamp_ms, abs=1000.0 / 30.0
+    )
+    assert result.latency_ms == pytest.approx(
+        expected_timestamp_ms - 100.0, abs=1000.0 / 30.0
+    )
+    assert result.mse <= 120.0
+    assert result.ssim >= 0.97
+
+
+def test_detect_tti_fails_when_reference_never_stabilizes(
+    tmp_path: Path,
+) -> None:
+    frames, reference = _tti_frames()
+    background_only = [
+        np.full_like(reference, 35) for _ in range(15)
+    ]
+    video_path = tmp_path / "missing.avi"
+    reference_path = tmp_path / "reference.png"
+    _write_video(video_path, background_only)
+    assert cv2.imwrite(str(reference_path), reference)
+
+    with pytest.raises(StableFrameNotFoundError):
+        detect_stable_reference(video_path, reference_path)
+
+
+def test_detect_tti_can_skip_android_rotation_frames_before_reference(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reference = np.full((60, 100, 3), 180, dtype=np.uint8)
+    reference_path = tmp_path / "reference.png"
+    assert cv2.imwrite(str(reference_path), reference)
+    frames = [
+        np.full((100, 60, 3), 20, dtype=np.uint8),
+        reference.copy(),
+        reference.copy(),
+        reference.copy(),
+    ]
+
+    class _VariableSizeCapture:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.frames = list(frames)
+
+        def isOpened(self) -> bool:
+            return True
+
+        def get(self, property_id: int) -> float:
+            if property_id == cv2.CAP_PROP_FPS:
+                return 10.0
+            return 0.0
+
+        def read(self) -> tuple[bool, np.ndarray]:
+            if not self.frames:
+                return False, np.empty((0, 0, 3), dtype=np.uint8)
+            return True, self.frames.pop(0)
+
+        def release(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        detect_tti_module.cv2,
+        "VideoCapture",
+        lambda *args, **kwargs: _VariableSizeCapture(args, kwargs),
+    )
+    with pytest.raises(TtiDetectionError, match="dimensions differ"):
+        detect_stable_reference(
+            tmp_path / "video.mp4",
+            reference_path,
+            consecutive_frames=3,
+        )
+
+    result = detect_stable_reference(
+        tmp_path / "video.mp4",
+        reference_path,
+        consecutive_frames=3,
+        skip_mismatched_dimensions=True,
+    )
+    assert result.detected_frame_index == 1
+    assert result.latency_ms == pytest.approx(100.0)
+    assert result.frames_examined == 4
+
+
+def test_example_pc_config_and_argument_parser() -> None:
+    config = load_pc_config(ROOT_DIR / "configs" / "pc_targets.example.json")
+    assert set(config.targets) == {
+        "wolf_original",
+        "imouto_life_monochrome",
+    }
+    assert config.window_width == 1024
+    assert config.window_height == 576
+    assert config.presentmon_version_pin == "2.6.1"
+    assert config.workloads["S1"].capture_seconds == pytest.approx(36.0)
+    assert config.workloads["S2"].prepare_script.is_file()
+    assert config.workloads["S3a"].workload_script.is_file()
+    assert config.workloads["S3b"].prepare_script.is_file()
+
+    args = parse_args(
+        [
+            "--config",
+            "configs/pc_targets.json",
+            "--engine",
+            "imouto_life_monochrome",
+            "--workload",
+            "S1",
+            "--rounds",
+            "1",
+        ]
+    )
+    assert args.engine == "imouto_life_monochrome"
+    assert args.workload == "S1"
+    assert args.rounds == 1
+    assert args.round_start == 1
+    assert args.cache_state == "warm"
+
+
+def test_pc_workload_hooks_are_required_only_for_prepared_workloads() -> None:
+    config = load_pc_config(ROOT_DIR / "configs" / "pc_targets.example.json")
+    assert _ensure_scripts_for_workload(config.workloads["S1"], None, None) == (
+        None,
+        None,
+    )
+
+    missing_prepare = replace(config.workloads["S2"], prepare_script=None)
+    with pytest.raises(PreflightError, match="prepare_script"):
+        _ensure_scripts_for_workload(missing_prepare, None, None)
+
+    missing_loop = replace(config.workloads["S3b"], workload_script=None)
+    with pytest.raises(PreflightError, match="workload_script"):
+        _ensure_scripts_for_workload(missing_loop, None, None)
+
+
+def test_preflight_requires_admin_and_presentmon(tmp_path: Path) -> None:
+    presentmon = tmp_path / "PresentMon-2.6.1-x64.exe"
+    executable = tmp_path / "Game.exe"
+    presentmon.write_bytes(b"presentmon")
+    executable.write_bytes(b"game")
+
+    with pytest.raises(PreflightError, match="administrator"):
+        check_runtime_preconditions(
+            presentmon,
+            executable,
+            administrative=False,
+            os_name="nt",
+        )
+
+    presentmon.unlink()
+    with pytest.raises(PreflightError, match="PresentMon CLI not found"):
+        check_runtime_preconditions(
+            presentmon,
+            executable,
+            administrative=True,
+            os_name="nt",
+        )
+
+
+def test_typeperf_vram_parser_filters_pids_and_trim_window(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "vram.csv"
+    header = [
+        "Timestamp",
+        r"\GPU Process Memory(pid_100_Game)\Dedicated Usage",
+        r"\GPU Process Memory(pid_200_Render)\Dedicated Usage",
+        r"\GPU Process Memory(pid_999_Other)\Dedicated Usage",
+    ]
+    rows = [
+        header,
+        ["t1", MB_DIVISOR, 2 * MB_DIVISOR, 50 * MB_DIVISOR],
+        ["t2", 2 * MB_DIVISOR, 3 * MB_DIVISOR, 50 * MB_DIVISOR],
+        ["t3", 3 * MB_DIVISOR, 4 * MB_DIVISOR, 50 * MB_DIVISOR],
+        ["t4", 90 * MB_DIVISOR, 90 * MB_DIVISOR, 50 * MB_DIVISOR],
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle).writerows(rows)
+
+    median_mb = parse_typeperf_vram_csv(
+        path,
+        observed_pids=[100, 200],
+        trim_seconds=1.0,
+        duration_seconds=4.0,
+    )
+    assert median_mb == pytest.approx(5.0)

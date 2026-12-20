@@ -1,0 +1,24 @@
+{
+  "suite": "ImoutoBench",
+  "spec_version": "1.1",
+  "run_id": "sample_pc_imouto_life_monochrome_S1_r3",
+  "timestamp_utc": "2026-12-19T08:14:00Z",
+  "platform_group": "pc",
+  "engine_id": "imouto_life_monochrome",
+  "engine_version": "v0.1.4-sample",
+  "workload_id": "S1",
+  "save_entry": "none",
+  "round_index": 3,
+  "cache_state": "cold",
+  "device": {
+    "model": "Benchmark Desktop",
+    "soc_or_cpu": "Example CPU 8-core",
+    "gpu": "Example GPU",
+    "ram_gb": 16,
+    "os_version": "Windows 11 x64",
+    "webview_version": null,
+    "display_resolution": "1024x576",
+    "refresh_rate_hz": 60,
+    "brightness_pct": 100
+  }
+}

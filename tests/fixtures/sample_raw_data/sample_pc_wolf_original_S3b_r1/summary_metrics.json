@@ -1,0 +1,39 @@
+{
+  "suite": "ImoutoBench",
+  "run_id": "sample_pc_wolf_original_S3b_r1",
+  "storage": {
+    "package_mb": 185.0,
+    "installed_total_mb": 260.0
+  },
+  "latency_ms": {
+    "cold_start_tti": null,
+    "save_load": null,
+    "night_ui_open": 1039.5
+  },
+  "frame_pacing": {
+    "sample_frames": 3600,
+    "avg_fps": 56.925,
+    "low_1pct_fps": 45.54,
+    "p95_frame_ms": 21.285,
+    "p99_frame_ms": 27.72,
+    "max_frame_ms": 50.49,
+    "jank_gt_16_67ms_pct": 7.92,
+    "jank_gt_33_33ms_pct": 1.089
+  },
+  "resources": {
+    "ram_or_pss_median_mb": 425.7,
+    "ram_or_pss_peak_mb": 465.3,
+    "vram_median_mb": 168.3,
+    "cpu_avg_pct": 19.8
+  },
+  "power_thermal": {
+    "duration_sec": null,
+    "avg_power_mw": null,
+    "net_power_mw": null,
+    "temp_start_c": null,
+    "temp_end_c": null,
+    "temp_delta_c": null,
+    "temp_peak_c": null,
+    "late_1pct_fps_ratio": null
+  }
+}

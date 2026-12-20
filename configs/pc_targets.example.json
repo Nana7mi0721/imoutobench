@@ -1,0 +1,180 @@
+{
+  "suite": "ImoutoBench",
+  "spec_version": "1.1",
+  "presentmon_cli_path": "C:/Tools/PresentMon/PresentMon-2.6.1-x64.exe",
+  "presentmon_version": "2.6.1",
+  "vram_counter_path": null,
+  "window": {
+    "width": 1024,
+    "height": 576,
+    "mode": "windowed"
+  },
+  "targets": [
+    {
+      "engine_id": "wolf_original",
+      "display_name": "WOLF RPG Editor original",
+      "engine_version": "replace-with-release-version",
+      "executable_path": "C:/Games/ImoutoLife-Original/Game.exe",
+      "process_name": "Game.exe",
+      "package_path": "C:/Games/ImoutoLife-Original/package.zip",
+      "install_dir": "C:/Games/ImoutoLife-Original",
+      "launch_args": [],
+      "save_excludes": [
+        "SaveData"
+      ],
+      "d2_reference_overrides": {
+        "S1": {
+          "reference_image": "../raw_data/pc_references/wolf_title.png",
+          "roi": {
+            "x": 110,
+            "y": 100,
+            "width": 240,
+            "height": 190
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S2": {
+          "reference_image": "../raw_data/pc_references/wolf_bedroom.png",
+          "roi": {
+            "x": 560,
+            "y": 230,
+            "width": 340,
+            "height": 240
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S3a": {
+          "reference_image": "../raw_data/pc_references/wolf_bedroom.png",
+          "roi": {
+            "x": 560,
+            "y": 230,
+            "width": 340,
+            "height": 240
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S3b": {
+          "reference_image": "../raw_data/pc_references/wolf_night_ui.png",
+          "roi": {
+            "x": 770,
+            "y": 250,
+            "width": 160,
+            "height": 120
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        }
+      }
+    },
+    {
+      "engine_id": "imouto_life_monochrome",
+      "display_name": "Imouto-Life-Monochrome",
+      "engine_version": "replace-with-release-version",
+      "executable_path": "C:/Games/Imouto-Life-Monochrome/Imouto-Life-Monochrome.exe",
+      "process_name": "Imouto-Life-Monochrome.exe",
+      "package_path": "C:/Games/Imouto-Life-Monochrome/package.zip",
+      "install_dir": "C:/Games/Imouto-Life-Monochrome",
+      "launch_args": [],
+      "save_excludes": [],
+      "d2_reference_overrides": {
+        "S1": {
+          "reference_image": "../raw_data/pc_references/ilm_title.png",
+          "roi": {
+            "x": 110,
+            "y": 100,
+            "width": 240,
+            "height": 190
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S2": {
+          "reference_image": "../raw_data/pc_references/ilm_bedroom.png",
+          "roi": {
+            "x": 560,
+            "y": 230,
+            "width": 340,
+            "height": 240
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S3a": {
+          "reference_image": "../raw_data/pc_references/ilm_bedroom.png",
+          "roi": {
+            "x": 560,
+            "y": 230,
+            "width": 340,
+            "height": 240
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S3b": {
+          "reference_image": "../raw_data/pc_references/ilm_night_ui.png",
+          "roi": {
+            "x": 770,
+            "y": 250,
+            "width": 160,
+            "height": 120
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        }
+      }
+    }
+  ],
+  "workloads": [
+    {
+      "workload_id": "S1",
+      "save_entry": "none",
+      "sample_seconds": 30,
+      "prepare_script": null,
+      "workload_script": null,
+      "d2": {
+        "kind": "cold_start_tti",
+        "record_seconds": 20.0,
+        "consecutive_frames": 3
+      }
+    },
+    {
+      "workload_id": "S2",
+      "save_entry": "day1_slot1",
+      "sample_seconds": 60,
+      "prepare_script": "../fixtures/macros/pc_prepare.py",
+      "workload_script": null,
+      "d2": {
+        "kind": "save_load",
+        "record_seconds": 20.0,
+        "consecutive_frames": 3
+      }
+    },
+    {
+      "workload_id": "S3a",
+      "save_entry": "day1_slot1",
+      "sample_seconds": 60,
+      "prepare_script": "../fixtures/macros/pc_prepare.py",
+      "workload_script": "../fixtures/macros/pc_s3a_loop.py",
+      "d2": {
+        "kind": "save_load",
+        "record_seconds": 20.0,
+        "consecutive_frames": 3
+      }
+    },
+    {
+      "workload_id": "S3b",
+      "save_entry": "day1_slot2",
+      "sample_seconds": 60,
+      "prepare_script": "../fixtures/macros/pc_prepare.py",
+      "workload_script": "../fixtures/macros/pc_s3b_loop.py",
+      "d2": {
+        "kind": "night_ui_open",
+        "record_seconds": 20.0,
+        "consecutive_frames": 3
+      }
+    }
+  ]
+}

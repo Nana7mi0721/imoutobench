@@ -1,0 +1,24 @@
+{
+  "suite": "ImoutoBench",
+  "spec_version": "1.1",
+  "run_id": "sample_android_imouto_life_monochrome_S2_r2",
+  "timestamp_utc": "2026-12-19T08:42:00Z",
+  "platform_group": "android",
+  "engine_id": "imouto_life_monochrome",
+  "engine_version": "v0.1.4-sample",
+  "workload_id": "S2",
+  "save_entry": "day1_slot1",
+  "round_index": 2,
+  "cache_state": "warm",
+  "device": {
+    "model": "Benchmark Phone",
+    "soc_or_cpu": "Example SoC",
+    "gpu": "Example Mobile GPU",
+    "ram_gb": 12,
+    "os_version": "Android 14",
+    "webview_version": "Chrome 131.0.0.0",
+    "display_resolution": "2400x1080",
+    "refresh_rate_hz": 60,
+    "brightness_pct": 50
+  }
+}

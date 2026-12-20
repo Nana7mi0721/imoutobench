@@ -1,0 +1,39 @@
+{
+  "suite": "ImoutoBench",
+  "run_id": "sample_android_imouto_life_monochrome_S3b_r1",
+  "storage": {
+    "package_mb": 75.0,
+    "installed_total_mb": 130.0
+  },
+  "latency_ms": {
+    "cold_start_tti": null,
+    "save_load": null,
+    "night_ui_open": 514.8
+  },
+  "frame_pacing": {
+    "sample_frames": 3600,
+    "avg_fps": 58.509,
+    "low_1pct_fps": 51.48,
+    "p95_frame_ms": 18.512999999999998,
+    "p99_frame_ms": 20.294999999999998,
+    "max_frame_ms": 37.62,
+    "jank_gt_16_67ms_pct": 1.782,
+    "jank_gt_33_33ms_pct": 0.099
+  },
+  "resources": {
+    "ram_or_pss_median_mb": 346.5,
+    "ram_or_pss_peak_mb": 396.0,
+    "vram_median_mb": null,
+    "cpu_avg_pct": 12.87
+  },
+  "power_thermal": {
+    "duration_sec": null,
+    "avg_power_mw": null,
+    "net_power_mw": null,
+    "temp_start_c": null,
+    "temp_end_c": null,
+    "temp_delta_c": null,
+    "temp_peak_c": null,
+    "late_1pct_fps_ratio": null
+  }
+}

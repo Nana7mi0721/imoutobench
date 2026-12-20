@@ -1,0 +1,39 @@
+{
+  "suite": "ImoutoBench",
+  "run_id": "sample_android_hbox_mv_S3a_r3",
+  "storage": {
+    "package_mb": 92.0,
+    "installed_total_mb": 240.0
+  },
+  "latency_ms": {
+    "cold_start_tti": null,
+    "save_load": null,
+    "night_ui_open": null
+  },
+  "frame_pacing": {
+    "sample_frames": 3600,
+    "avg_fps": 58.075,
+    "low_1pct_fps": 43.43,
+    "p95_frame_ms": 21.715,
+    "p99_frame_ms": 27.775,
+    "max_frame_ms": 55.55,
+    "jank_gt_16_67ms_pct": 8.08,
+    "jank_gt_33_33ms_pct": 1.212
+  },
+  "resources": {
+    "ram_or_pss_median_mb": 555.5,
+    "ram_or_pss_peak_mb": 616.1,
+    "vram_median_mb": null,
+    "cpu_avg_pct": 20.2
+  },
+  "power_thermal": {
+    "duration_sec": null,
+    "avg_power_mw": null,
+    "net_power_mw": null,
+    "temp_start_c": null,
+    "temp_end_c": null,
+    "temp_delta_c": null,
+    "temp_peak_c": null,
+    "late_1pct_fps_ratio": null
+  }
+}

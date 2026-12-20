@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "coordinate_basis": {
+    "landscape": [3168, 1440],
+    "portrait": [1440, 3168],
+    "note": "All tap coordinates are normalized by the active logical viewport."
+  },
+  "profiles": {
+    "hbox_mv": {
+      "orientation": "landscape",
+      "prepare": {
+        "post_checks": [
+          "bedroom"
+        ],
+        "steps": [
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title"
+            ],
+            "timeout_seconds": 15.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for title screen"
+          },
+          {
+            "action": "tap",
+            "at": [0.189394, 0.805556],
+            "label": "title continue"
+          },
+          {
+            "action": "sleep",
+            "seconds": 1.5
+          },
+          {
+            "action": "tap",
+            "at": [0.505051, 0.243056],
+            "d2_event": "save_load",
+            "label": "load slot 1"
+          },
+          {
+            "action": "sleep",
+            "seconds": 4.0
+          }
+        ]
+      },
+      "s3a_loop": {
+        "period_seconds": 2.0,
+        "note": "Both engines execute one data-overlay open and one close every 2s (two input actions total). HBOX KEYCODE_ESCAPE does not close its full-screen data overlay on PJZ110, so it closes with an 800ms long-press just outside the overlay's right edge (calibrated on 20:9 landscape); ILM uses KEYCODE_BACK.",
+        "steps": [
+          {
+            "action": "tap",
+            "at": [0.871212, 0.895833],
+            "label": "open data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.35
+          },
+          {
+            "action": "long_press",
+            "at": [0.918561, 0.694444],
+            "duration_ms": 800,
+            "label": "close data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.15
+          }
+        ]
+      },
+      "s3b_loop": {
+        "period_seconds": 2.0,
+        "note": "Both engines execute one night data-overlay open and one close every 2s (two input actions total). HBOX KEYCODE_ESCAPE does not close its full-screen data overlay on PJZ110, so it closes with an 800ms long-press just outside the overlay's right edge (calibrated on 20:9 landscape); ILM uses KEYCODE_BACK.",
+        "steps": [
+          {
+            "action": "tap",
+            "at": [0.871212, 0.895833],
+            "d2_event": "night_ui_open",
+            "label": "open night data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.35
+          },
+          {
+            "action": "long_press",
+            "at": [0.918561, 0.694444],
+            "duration_ms": 800,
+            "label": "close night data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.15
+          }
+        ]
+      }
+    },
+    "imouto_life_monochrome": {
+      "orientation": "landscape",
+      "prepare": {
+        "post_checks": [
+          "bedroom"
+        ],
+        "steps": [
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title",
+              "recovery_dialog"
+            ],
+            "timeout_seconds": 15.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for title or recovery dialog"
+          },
+          {
+            "action": "tap_if_reference_matches",
+            "check": "recovery_dialog",
+            "at": [0.573232, 0.630556],
+            "label": "return interrupted session to title when recovery dialog is visible"
+          },
+          {
+            "action": "sleep",
+            "seconds": 1.8
+          },
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title"
+            ],
+            "timeout_seconds": 10.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for title after recovery dismissal"
+          },
+          {
+            "action": "tap",
+            "at": [0.252525, 0.840278],
+            "label": "title continue"
+          },
+          {
+            "action": "sleep",
+            "seconds": 1.2
+          },
+          {
+            "action": "tap",
+            "at": [0.378788, 0.25],
+            "label": "select save data 1"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.7
+          },
+          {
+            "action": "tap",
+            "at": [0.426136, 0.642361],
+            "d2_event": "save_load",
+            "label": "confirm load"
+          },
+          {
+            "action": "sleep",
+            "seconds": 4.0
+          }
+        ]
+      },
+      "s3a_loop": {
+        "period_seconds": 2.0,
+        "note": "Both engines execute one data-overlay open and one close every 2s (two input actions total): HBOX uses KEYCODE_ESCAPE, ILM uses KEYCODE_BACK.",
+        "steps": [
+          {
+            "action": "tap",
+            "at": [0.852273, 0.895833],
+            "label": "open data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.35
+          },
+          {
+            "action": "key",
+            "name": "KEYCODE_BACK",
+            "label": "close data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.15
+          }
+        ]
+      },
+      "s3b_loop": {
+        "period_seconds": 2.0,
+        "note": "Both engines execute one night data-overlay open and one close every 2s (two input actions total): HBOX uses KEYCODE_ESCAPE, ILM uses KEYCODE_BACK.",
+        "steps": [
+          {
+            "action": "tap",
+            "at": [0.852273, 0.895833],
+            "d2_event": "night_ui_open",
+            "label": "open night data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.35
+          },
+          {
+            "action": "key",
+            "name": "KEYCODE_BACK",
+            "label": "close night data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.15
+          }
+        ]
+      }
+    }
+  }
+}

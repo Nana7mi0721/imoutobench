@@ -1,0 +1,115 @@
+{
+  "suite": "ImoutoBench",
+  "spec_version": "1.1",
+  "adb_path": "adb",
+  "battery_sysfs_root": "/sys/class/power_supply/battery",
+  "capture_backend": "adb",
+  "remote_capture_dir": "/data/local/tmp/imoutobench",
+  "scrcpy_path": "scrcpy",
+  "macro_profiles_path": "../fixtures/macros/android_profiles.json",
+  "sampling": {
+    "trim_seconds": 3.0,
+    "sf_poll_interval_seconds": 0.5,
+    "meminfo_interval_seconds": 2.0,
+    "battery_poll_interval_seconds": 2.0,
+    "idle_power_seconds": 10.0,
+    "s3b_stability_seconds": 3.0
+  },
+  "targets": [
+    {
+      "engine_id": "hbox_mv",
+      "display_name": "HBOX RPG Maker MV",
+      "engine_version": "replace-with-release-version",
+      "package_name": "<HBOX_PACKAGE_NAME>",
+      "main_activity": "<HBOX_MAIN_ACTIVITY>",
+      "surfaceflinger_layer": "<HBOX_SURFACEFLINGER_LAYER>",
+      "wireless_adb_address": "<DEVICE_IP>:5555",
+      "bedroom_reference": null,
+      "recovery_dialog_reference": null,
+      "d2_reference_overrides": {}
+    },
+    {
+      "engine_id": "imouto_life_monochrome",
+      "display_name": "Imouto-Life-Monochrome",
+      "engine_version": "replace-with-release-version",
+      "package_name": "<ILM_PACKAGE_NAME>",
+      "main_activity": "<ILM_MAIN_ACTIVITY>",
+      "surfaceflinger_layer": "<ILM_SURFACEFLINGER_LAYER>",
+      "wireless_adb_address": "<DEVICE_IP>:5555",
+      "bedroom_reference": null,
+      "recovery_dialog_reference": null,
+      "d2_reference_overrides": {}
+    }
+  ],
+  "workloads": [
+    {
+      "workload_id": "S1",
+      "save_entry": "none",
+      "sample_seconds": 30,
+      "prepare_script": null,
+      "workload_script": null,
+      "pre_advance_script": null,
+      "d2": {
+        "kind": "cold_start_tti",
+        "reference_image": null,
+        "record_seconds": 20.0,
+        "roi": null,
+        "mse_threshold": 100.0,
+        "ssim_threshold": 0.98,
+        "consecutive_frames": 3
+      }
+    },
+    {
+      "workload_id": "S2",
+      "save_entry": "day1_slot1",
+      "sample_seconds": 60,
+      "prepare_script": "../fixtures/macros/android_prepare.py",
+      "workload_script": null,
+      "pre_advance_script": null,
+      "d2": {
+        "kind": "save_load",
+        "reference_image": null,
+        "record_seconds": 20.0,
+        "roi": null,
+        "mse_threshold": 100.0,
+        "ssim_threshold": 0.98,
+        "consecutive_frames": 3
+      }
+    },
+    {
+      "workload_id": "S3a",
+      "save_entry": "day1_slot1",
+      "sample_seconds": 60,
+      "prepare_script": "../fixtures/macros/android_prepare.py",
+      "workload_script": "../fixtures/macros/android_s3a_loop.py",
+      "pre_advance_script": null,
+      "d2": null
+    },
+    {
+      "workload_id": "S3b",
+      "save_entry": "day1_slot1_advance_to_midnight",
+      "sample_seconds": 60,
+      "prepare_script": null,
+      "workload_script": "../fixtures/macros/android_s3b_loop.py",
+      "pre_advance_script": "../fixtures/macros/android_s3b_pre_advance.py",
+      "d2": {
+        "kind": "night_ui_open",
+        "reference_image": null,
+        "record_seconds": 20.0,
+        "roi": null,
+        "mse_threshold": 100.0,
+        "ssim_threshold": 0.98,
+        "consecutive_frames": 3
+      }
+    },
+    {
+      "workload_id": "S4",
+      "save_entry": "day1_slot1",
+      "sample_seconds": 300,
+      "prepare_script": "../fixtures/macros/android_prepare.py",
+      "workload_script": null,
+      "pre_advance_script": null,
+      "d2": null
+    }
+  ]
+}
