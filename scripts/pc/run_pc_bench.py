@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -101,6 +101,7 @@ class PcTarget:
     launch_args: tuple[str, ...]
     save_excludes: tuple[str, ...]
     d2_reference_overrides: dict[str, D2ReferenceSettings]
+    env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -207,6 +208,26 @@ def _string_list(data: Mapping[str, Any], key: str, context: str) -> tuple[str, 
     return tuple(value)
 
 
+def _env_map(data: Mapping[str, Any], key: str, context: str) -> dict[str, str]:
+    value = data.get(key, {})
+    if not isinstance(value, dict):
+        raise PcBenchError(
+            f"{context}.{key} must be an object mapping strings to strings"
+        )
+    env: dict[str, str] = {}
+    for env_key, env_value in value.items():
+        if not isinstance(env_key, str) or not env_key.strip():
+            raise PcBenchError(
+                f"{context}.{key} keys must be non-empty strings"
+            )
+        if not isinstance(env_value, str):
+            raise PcBenchError(
+                f"{context}.{key}.{env_key} must be a string"
+            )
+        env[env_key] = env_value
+    return env
+
+
 def _load_target(base_dir: Path, raw: Any, index: int) -> PcTarget:
     context = f"targets[{index}]"
     if not isinstance(raw, dict):
@@ -243,7 +264,13 @@ def _load_target(base_dir: Path, raw: Any, index: int) -> PcTarget:
         d2_reference_overrides=_load_d2_reference_overrides(
             base_dir, raw.get("d2_reference_overrides"), context
         ),
+        env=_env_map(raw, "env", context),
     )
+
+
+def target_environment(target: PcTarget) -> dict[str, str]:
+    """Build the child process environment with per-target overrides."""
+    return os.environ | target.env
 
 
 def _load_d2_reference_overrides(
@@ -1347,6 +1374,7 @@ def _run_d2_sub_pass(
             settings=settings,
             target_command=target_command,
             target_cwd=target.executable_path.parent,
+            target_env=target.env,
             prepare_command=prepare_command,
             prepare_environment_factory=(
                 None
@@ -1497,6 +1525,7 @@ def _run_single_round(
                 target_process = subprocess.Popen(
                     target_command,
                     cwd=str(target.executable_path.parent),
+                    env=target_environment(target),
                 )
                 _position_target_window(target_process)
                 sampler = ProcessTreeSampler(target_process.pid)
@@ -1506,6 +1535,7 @@ def _run_single_round(
                 target_process = subprocess.Popen(
                     target_command,
                     cwd=str(target.executable_path.parent),
+                    env=target_environment(target),
                 )
                 _position_target_window(target_process)
                 sampler = ProcessTreeSampler(target_process.pid)

@@ -29,8 +29,8 @@ DEFAULT_CONFIG_PATH = "configs/pc_targets.json"
 
 def resolve_target(
     engine_id: str, config_path: str | Path
-) -> tuple[Path, tuple[str, ...]]:
-    """Resolve executable and launch args from the local (gitignored) PC config."""
+) -> tuple[Path, tuple[str, ...], dict[str, str]]:
+    """Resolve executable, launch args, and env from the local PC config."""
     try:
         config = load_pc_config(config_path)
     except PcBenchError as exc:
@@ -46,7 +46,7 @@ def resolve_target(
             f"engine {engine_id!r} not found in {config_path} "
             f"(available: {available})"
         )
-    return target.executable_path, target.launch_args
+    return target.executable_path, target.launch_args, target.env
 
 
 class _CapturingSink:
@@ -146,11 +146,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     config_path = Path(args.config)
     if not config_path.is_absolute():
         config_path = ROOT_DIR / config_path
-    executable, launch_args = resolve_target(args.engine, config_path)
+    executable, launch_args, target_env = resolve_target(
+        args.engine, config_path
+    )
     if not executable.is_file():
         raise SystemExit(f"target executable not found: {executable}")
     process = subprocess.Popen(
-        [str(executable), *launch_args], cwd=str(executable.parent)
+        [str(executable), *launch_args],
+        cwd=str(executable.parent),
+        env=os.environ | target_env,
     )
     try:
         handle = find_main_window(process.pid, timeout_seconds=30.0)

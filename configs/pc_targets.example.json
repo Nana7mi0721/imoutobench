@@ -125,6 +125,64 @@
           "ssim_threshold": 0.98
         }
       }
+    },
+    {
+      "engine_id": "lwsmf",
+      "display_name": "LWSMF (Godot C#)",
+      "engine_version": "replace-with-release-version",
+      "executable_path": "C:/Games/LWSMF/Lwsmf.exe",
+      "process_name": "Lwsmf.exe",
+      "package_path": "C:/Games/LWSMF/package.zip",
+      "install_dir": "C:/Games/LWSMF",
+      "launch_args": [],
+      "env": {},
+      "save_excludes": [],
+      "d2_reference_overrides": {
+        "S1": {
+          "reference_image": "../raw_data/pc_references/lwsmf_title.png",
+          "roi": {
+            "x": 110,
+            "y": 100,
+            "width": 240,
+            "height": 190
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S2": {
+          "reference_image": "../raw_data/pc_references/lwsmf_bedroom.png",
+          "roi": {
+            "x": 560,
+            "y": 230,
+            "width": 340,
+            "height": 240
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S3a": {
+          "reference_image": "../raw_data/pc_references/lwsmf_bedroom.png",
+          "roi": {
+            "x": 560,
+            "y": 230,
+            "width": 340,
+            "height": 240
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S3b": {
+          "reference_image": "../raw_data/pc_references/lwsmf_night_ui.png",
+          "roi": {
+            "x": 770,
+            "y": 250,
+            "width": 160,
+            "height": 120
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        }
+      }
     }
   ],
   "workloads": [

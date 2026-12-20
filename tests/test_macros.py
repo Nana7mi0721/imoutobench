@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 import cv2
 import numpy as np
 import pytest
 
+import fixtures.macros.pc_macro_common as pc_macro_common
 from fixtures.macros.android_macro_common import (
     ACTIVE_VIEWPORT_PATTERN,
     AdbMacroClient,
@@ -78,7 +79,7 @@ class _PcSink:
 def test_android_macro_profiles_cover_both_engines_and_loop_periods() -> None:
     profiles = load_macro_profiles()
 
-    assert set(profiles) == {"hbox_mv", "imouto_life_monochrome"}
+    assert set(profiles) == {"hbox_mv", "imouto_life_monochrome", "lwsmf"}
     for profile in profiles.values():
         assert profile["orientation"] == "landscape"
         assert {"prepare", "s3a_loop", "s3b_loop"} <= set(profile)
@@ -96,6 +97,26 @@ def test_android_macro_profiles_cover_both_engines_and_loop_periods() -> None:
                     assert 0.0 <= y <= 1.0
                 if step["action"] == "long_press":
                     assert step["duration_ms"] > 0
+
+    lwsmf = profiles["lwsmf"]
+    assert "20:9" in lwsmf["note"]
+    assert "adb screencap" in lwsmf["note"]
+    prepare_steps = lwsmf["prepare"]["steps"]
+    assert any(
+        step["action"] == "wait_for_reference"
+        and "recovery_dialog" in step["checks"]
+        for step in prepare_steps
+    )
+    assert any(
+        step["action"] == "tap_if_reference_matches"
+        and step.get("check") == "recovery_dialog"
+        for step in prepare_steps
+    )
+    assert [
+        step.get("d2_event")
+        for step in prepare_steps
+        if step.get("d2_event")
+    ] == ["save_load"]
 
 
 def test_android_display_parsing_and_normalized_tap() -> None:
@@ -320,6 +341,7 @@ def test_android_s3_loops_have_equivalent_action_counts_and_notes() -> None:
         expected_signatures = {
             "hbox_mv": ["tap", "long_press"],
             "imouto_life_monochrome": ["tap", "key"],
+            "lwsmf": ["tap", "key"],
         }
         for engine, expected_signature in expected_signatures.items():
             section = profiles[engine][loop_name]
@@ -372,6 +394,17 @@ def test_pc_profiles_are_allowlisted_and_require_runtime_verification(
         ):
             assert profiles[engine][key]["verified"] is True
 
+    lwsmf_sections = (
+        "S2_prepare",
+        "S3a_prepare",
+        "S3b_prepare",
+        "s3a_loop",
+        "s3b_loop",
+    )
+    assert set(lwsmf_sections) <= set(profiles["lwsmf"])
+    for key in lwsmf_sections:
+        assert profiles["lwsmf"][key]["verified"] is False
+
     override = tmp_path / "unverified_profiles.json"
     override.write_text(
         json.dumps(
@@ -392,6 +425,98 @@ def test_pc_profiles_are_allowlisted_and_require_runtime_verification(
     monkeypatch.delenv("IMB_PC_ALLOW_UNVERIFIED", raising=False)
     assert main_for_script("prepare", "prepare") == 1
     assert "not runtime-verified" in capsys.readouterr().err
+
+
+def test_pc_lwsmf_profiles_require_runtime_verification_and_allow_override(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("IMB_PC_MACRO_PROFILE", raising=False)
+    monkeypatch.delenv("IMB_D2_EVENT_FILE", raising=False)
+    monkeypatch.setenv("IMB_ENGINE_ID", "lwsmf")
+    monkeypatch.setenv("IMB_WORKLOAD_ID", "S2")
+    monkeypatch.delenv("IMB_PC_ALLOW_UNVERIFIED", raising=False)
+    assert main_for_script("prepare", "prepare") == 1
+    stderr = capsys.readouterr().err
+    assert "not runtime-verified" in stderr
+    assert "lwsmf/S2_prepare" in stderr
+
+    monkeypatch.setenv("IMB_PC_ALLOW_UNVERIFIED", "1")
+    executed: list[Mapping[str, Any]] = []
+    monkeypatch.setattr(
+        pc_macro_common.WindowsKeySink,
+        "from_environment",
+        classmethod(lambda cls: _PcSink()),
+    )
+    monkeypatch.setattr(
+        pc_macro_common,
+        "execute_steps",
+        lambda steps, *, sink, event_callback=None: executed.extend(steps),
+    )
+    assert main_for_script("prepare", "prepare") == 0
+    assert executed
+    assert any(step.get("d2_event") == "save_load" for step in executed)
+
+
+def test_pc_lwsmf_profiles_declare_d2_events_and_loop_periods() -> None:
+    lwsmf = load_profiles()["lwsmf"]
+
+    for prepare_key in ("S2_prepare", "S3a_prepare"):
+        events = [
+            step.get("d2_event")
+            for step in lwsmf[prepare_key]["steps"]
+            if step.get("d2_event")
+        ]
+        assert events == ["save_load"], prepare_key
+    night_events = [
+        step.get("d2_event")
+        for step in lwsmf["S3b_prepare"]["steps"]
+        if step.get("d2_event")
+    ]
+    assert night_events == ["night_ui_open"]
+
+    s3a = lwsmf["s3a_loop"]
+    assert s3a["period_seconds"] == pytest.approx(2.0)
+    assert [step["action"] for step in s3a["steps"]] == [
+        "click",
+        "sleep",
+        "key",
+        "sleep",
+        "key",
+        "sleep",
+    ]
+    assert s3a["steps"][0]["at"] == pytest.approx([0.048828125, 0.9375])
+    assert s3a["steps"][2]["name"] == "RIGHT"
+    assert s3a["steps"][4]["name"] == "X"
+    s3a_sleep_total = sum(
+        float(step["seconds"])
+        for step in s3a["steps"]
+        if step["action"] == "sleep"
+    )
+    assert s3a_sleep_total == pytest.approx(1.05)
+    assert s3a_sleep_total <= s3a["period_seconds"]
+
+    s3b = lwsmf["s3b_loop"]
+    assert s3b["period_seconds"] == pytest.approx(2.0)
+    assert [step["action"] for step in s3b["steps"]] == [
+        "click",
+        "sleep",
+        "click",
+        "sleep",
+        "right_click",
+        "sleep",
+        "right_click",
+        "sleep",
+    ]
+    assert s3b["steps"][0]["at"] == pytest.approx([0.791015625, 0.486111111])
+    assert s3b["steps"][2]["at"] == pytest.approx([0.859375, 0.489583333])
+    s3b_sleep_total = sum(
+        float(step["seconds"])
+        for step in s3b["steps"]
+        if step["action"] == "sleep"
+    )
+    assert s3b_sleep_total == pytest.approx(1.0)
+    assert s3b_sleep_total <= s3b["period_seconds"]
 
 
 def test_pc_window_discovery_retries_until_window_appears() -> None:
@@ -533,7 +658,7 @@ def test_pc_s3b_profiles_close_tutorial_then_cycle_with_right_click() -> None:
         "right_click",
         "sleep",
     ]
-    for engine_id in ("wolf_original", "imouto_life_monochrome"):
+    for engine_id in ("wolf_original", "imouto_life_monochrome", "lwsmf"):
         prepare = profiles[engine_id]["S3b_prepare"]["steps"]
         marker_index = next(
             index

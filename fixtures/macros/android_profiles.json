@@ -210,6 +210,123 @@
           }
         ]
       }
+    },
+    "lwsmf": {
+      "orientation": "landscape",
+      "note": "LWSMF Android 版与 imouto_life_monochrome 同为 Godot 16:9 aspect=keep 横屏居中缩放；当前归一化坐标为 20:9 横屏初始候选值，需经真机 adb screencap 核对后定稿。",
+      "prepare": {
+        "post_checks": [
+          "bedroom"
+        ],
+        "steps": [
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title",
+              "recovery_dialog"
+            ],
+            "timeout_seconds": 15.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for title or recovery dialog"
+          },
+          {
+            "action": "tap_if_reference_matches",
+            "check": "recovery_dialog",
+            "at": [0.573232, 0.630556],
+            "label": "return interrupted session to title when recovery dialog is visible"
+          },
+          {
+            "action": "sleep",
+            "seconds": 1.8
+          },
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title"
+            ],
+            "timeout_seconds": 10.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for title after recovery dismissal"
+          },
+          {
+            "action": "tap",
+            "at": [0.252525, 0.840278],
+            "label": "title continue"
+          },
+          {
+            "action": "sleep",
+            "seconds": 1.2
+          },
+          {
+            "action": "tap",
+            "at": [0.378788, 0.25],
+            "label": "select save data 1"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.7
+          },
+          {
+            "action": "tap",
+            "at": [0.426136, 0.642361],
+            "d2_event": "save_load",
+            "label": "confirm load"
+          },
+          {
+            "action": "sleep",
+            "seconds": 4.0
+          }
+        ]
+      },
+      "s3a_loop": {
+        "period_seconds": 2.0,
+        "note": "LWSMF executes one data-overlay open and one close every 2s (two input actions total) using KEYCODE_BACK; 20:9 landscape initial candidate coordinates pending on-device adb screencap verification.",
+        "steps": [
+          {
+            "action": "tap",
+            "at": [0.852273, 0.895833],
+            "label": "open data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.35
+          },
+          {
+            "action": "key",
+            "name": "KEYCODE_BACK",
+            "label": "close data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.15
+          }
+        ]
+      },
+      "s3b_loop": {
+        "period_seconds": 2.0,
+        "note": "LWSMF executes one night data-overlay open and one close every 2s (two input actions total) using KEYCODE_BACK; 20:9 landscape initial candidate coordinates pending on-device adb screencap verification.",
+        "steps": [
+          {
+            "action": "tap",
+            "at": [0.852273, 0.895833],
+            "d2_event": "night_ui_open",
+            "label": "open night data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.35
+          },
+          {
+            "action": "key",
+            "name": "KEYCODE_BACK",
+            "label": "close night data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.15
+          }
+        ]
+      }
     }
   }
 }

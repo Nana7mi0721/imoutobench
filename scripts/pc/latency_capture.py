@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 import threading
 import time
@@ -449,6 +450,7 @@ def capture_d2_latency(
     settings: PcD2Settings,
     target_command: Sequence[str],
     target_cwd: Path,
+    target_env: Mapping[str, str] | None = None,
     prepare_command: Sequence[str] | None,
     prepare_environment_factory: (
         Callable[[int], Mapping[str, str]] | None
@@ -474,7 +476,11 @@ def capture_d2_latency(
         event_file.unlink()
 
     launch_monotonic_ns = time.monotonic_ns()
-    process = subprocess.Popen(list(target_command), cwd=str(target_cwd))
+    process = subprocess.Popen(
+        list(target_command),
+        cwd=str(target_cwd),
+        env=os.environ | dict(target_env or {}),
+    )
     recorder: WindowLatencyRecorder | None = None
     capture: WindowFrameCapture | None = None
     artifact_capture: WindowFrameCapture | None = None

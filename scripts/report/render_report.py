@@ -54,11 +54,13 @@ ENGINE_LABELS_ZH = {
     "wolf_original": "WOLF 原版",
     "hbox_mv": "HBOX MV",
     "imouto_life_monochrome": "重构版",
+    "lwsmf": "LWSMF (Godot C#)",
 }
 ENGINE_LABELS_EN = {
     "wolf_original": "WOLF Original",
     "hbox_mv": "HBOX MV",
     "imouto_life_monochrome": "Monochrome Candidate",
+    "lwsmf": "LWSMF (Godot C#)",
 }
 CJK_FONT_CANDIDATES = (
     "Microsoft YaHei",
@@ -452,8 +454,10 @@ def _engine_workload_order(
             engine_order = 0
         elif engine == "imouto_life_monochrome":
             engine_order = 1
-        else:
+        elif engine == "lwsmf":
             engine_order = 2
+        else:
+            engine_order = 3
         group_order = {"pc": 0, "android": 1}.get(group, 9)
         return group_order, engine_order, engine
 

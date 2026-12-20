@@ -16,11 +16,13 @@ from fixtures.macros.pc_macro_common import (
 )
 from scripts.pc.detect_tti import Roi
 from scripts.pc.latency_capture import (
+    D2Detection,
     D2ReferenceSettings,
     D2WorkloadSettings,
     LatencyCaptureError,
     PcD2Settings,
     WindowLatencyRecorder,
+    capture_d2_latency,
     load_d2_reference_settings,
     load_d2_workload_settings,
     read_d2_event_timestamp_ns,
@@ -29,6 +31,7 @@ from scripts.pc.run_pc_bench import (
     _resolve_d2_settings,
     _split_display_adapters,
 )
+from scripts.pc.window_capture import WindowRect
 
 
 class _PcSink:
@@ -69,7 +72,7 @@ class _FakeCapture:
 
 def test_pc_profiles_declare_d2_markers_for_every_measured_workload() -> None:
     profiles = load_profiles()
-    for engine_id in ("wolf_original", "imouto_life_monochrome"):
+    for engine_id in ("wolf_original", "imouto_life_monochrome", "lwsmf"):
         engine = profiles[engine_id]
         for workload_id in ("S2_prepare", "S3a_prepare"):
             steps = engine[workload_id]["steps"]
@@ -238,6 +241,151 @@ def test_pc_d2_settings_resolution_requires_an_engine_reference() -> None:
     assert settings is not None
     assert settings.kind == "save_load"
     assert settings.reference_image == Path("reference.png")
+
+
+def test_capture_d2_latency_passes_target_env_to_target_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.pc.latency_capture as latency_capture_module
+
+    captured: dict[str, object] = {}
+
+    class _FakeProcess:
+        pid = 4321
+        returncode = None
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            return None
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    def fake_popen(command: object, **kwargs: object) -> _FakeProcess:
+        captured["command"] = list(command)  # type: ignore[arg-type]
+        captured["kwargs"] = kwargs
+        return _FakeProcess()
+
+    class _FakeRecorder:
+        def __init__(
+            self, capture: object, settings: object, **kwargs: object
+        ) -> None:
+            timestamp_ns = time.monotonic_ns()
+            self.detection = D2Detection(
+                frame_index=0,
+                monotonic_ns=timestamp_ns,
+                mse=0.0,
+                ssim=1.0,
+            )
+            self.error = None
+            self.frames_examined = 1
+            self.first_frame_monotonic_ns = timestamp_ns - 1_000_000
+            self.detected_frame = None
+            self.measured_fps = 60.0
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            return None
+
+    class _FakeCapture:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    class _FakeTimerResolution:
+        def __enter__(self) -> "_FakeTimerResolution":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        latency_capture_module, "enable_dpi_awareness", lambda: None
+    )
+    monkeypatch.setattr(
+        latency_capture_module.subprocess, "Popen", fake_popen
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "_wait_for_window",
+        lambda process, timeout: 100,
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "client_rect_on_screen",
+        lambda handle: WindowRect(0, 0, 1024, 576),
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "move_window_client_to",
+        lambda *args: None,
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "_park_cursor_outside",
+        lambda rect: None,
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "WindowFrameCapture", _FakeCapture
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "WindowLatencyRecorder", _FakeRecorder
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "_TimerResolution",
+        _FakeTimerResolution,
+    )
+    monkeypatch.setenv("IMB_PARENT_ONLY", "parent-value")
+    monkeypatch.setenv("LWSMF_SAVE_DIR", "parent-save-dir")
+
+    settings = PcD2Settings(
+        kind="cold_start_tti",
+        reference_image=tmp_path / "reference.png",
+        record_seconds=5.0,
+        roi=None,
+        mse_threshold=100.0,
+        ssim_threshold=0.98,
+        consecutive_frames=3,
+    )
+    capture = capture_d2_latency(
+        kind="cold_start_tti",
+        settings=settings,
+        target_command=["Lwsmf.exe"],
+        target_cwd=tmp_path,
+        target_env={
+            "LWSMF_SAVE_DIR": "C:/BenchSaves/lwsmf",
+            "IMB_TARGET_ONLY": "1",
+        },
+        prepare_command=None,
+        prepare_environment_factory=None,
+        event_file=tmp_path / "d2_event.json",
+        event_name="cold_start_tti",
+        window_timeout_seconds=1.0,
+        detection_timeout_seconds=1.0,
+        expected_client_size=(1024, 576),
+        output_dir=tmp_path / "out",
+    )
+    assert capture.kind == "cold_start_tti"
+    assert capture.latency_ms is not None
+    assert capture.latency_ms >= 0.0
+
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    environment = kwargs["env"]
+    assert isinstance(environment, dict)
+    assert environment["IMB_PARENT_ONLY"] == "parent-value"
+    assert environment["LWSMF_SAVE_DIR"] == "C:/BenchSaves/lwsmf"
+    assert environment["IMB_TARGET_ONLY"] == "1"
+    assert "PATH" in environment
+    assert kwargs["cwd"] == str(tmp_path)
 
 
 def test_pc_display_adapter_split_separates_virtual_adapters() -> None:

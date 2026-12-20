@@ -6,7 +6,11 @@ from pathlib import Path
 
 import matplotlib.image as mpimg
 
-from scripts.report.render_report import render_report
+from scripts.report.render_report import (
+    _engine_label,
+    _engine_workload_order,
+    render_report,
+)
 from tests.sample_factory import write_sample_raw_data
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -122,3 +126,126 @@ def test_render_report_end_to_end_for_pc_and_android(tmp_path: Path) -> None:
     assert len(image_links) == 4
     for link in image_links:
         assert (rendered.report_path.parent / link).is_file()
+
+
+def test_render_report_engine_labels_and_sort_order_include_lwsmf() -> None:
+    assert _engine_label("lwsmf", True) == "LWSMF (Godot C#)"
+    assert _engine_label("lwsmf", False) == "LWSMF (Godot C#)"
+
+    aggregates = [
+        {"platform_group": "pc", "engine_id": engine}
+        for engine in (
+            "other_engine",
+            "lwsmf",
+            "imouto_life_monochrome",
+            "wolf_original",
+        )
+    ] + [
+        {"platform_group": "android", "engine_id": engine}
+        for engine in (
+            "other_engine",
+            "lwsmf",
+            "imouto_life_monochrome",
+            "hbox_mv",
+        )
+    ]
+    order = _engine_workload_order(
+        aggregates,
+        {"pc": "wolf_original", "android": "hbox_mv"},
+    )
+    assert order == [
+        ("pc", "wolf_original"),
+        ("pc", "imouto_life_monochrome"),
+        ("pc", "lwsmf"),
+        ("pc", "other_engine"),
+        ("android", "hbox_mv"),
+        ("android", "imouto_life_monochrome"),
+        ("android", "lwsmf"),
+        ("android", "other_engine"),
+    ]
+
+
+def _clone_lwsmf_runs(raw_root: Path) -> None:
+    for source in sorted(
+        raw_root.glob("sample_*_imouto_life_monochrome_*")
+    ):
+        meta = json.loads(
+            (source / "run_meta.json").read_text(encoding="utf-8")
+        )
+        meta["engine_id"] = "lwsmf"
+        meta["engine_version"] = "LWSMF 0.1-sample"
+        run_id = str(meta["run_id"]).replace(
+            "imouto_life_monochrome", "lwsmf"
+        )
+        meta["run_id"] = run_id
+        summary = json.loads(
+            (source / "summary_metrics.json").read_text(encoding="utf-8")
+        )
+        summary["run_id"] = run_id
+        destination = raw_root / run_id
+        destination.mkdir(parents=True, exist_ok=False)
+        (destination / "run_meta.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        (destination / "summary_metrics.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+
+def test_render_report_renders_lwsmf_candidate_with_stable_order(
+    tmp_path: Path,
+) -> None:
+    raw_root = tmp_path / "sample_raw_data"
+    write_sample_raw_data(raw_root, inject_jitter=True)
+    _clone_lwsmf_runs(raw_root)
+
+    weights = json.loads(
+        (ROOT_DIR / "configs" / "scoring_weights.json").read_text(
+            encoding="utf-8-sig"
+        )
+    )
+    weights["candidate_engine_id"] = "lwsmf"
+    weights_path = tmp_path / "scoring_weights_lwsmf.json"
+    weights_path.write_text(
+        json.dumps(weights, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    rendered = render_report(
+        raw_root,
+        tmp_path / "lwsmf_report",
+        weights_path=weights_path,
+    )
+    markdown = rendered.report_path.read_text(encoding="utf-8")
+
+    assert "LWSMF 0.1-sample" in markdown
+    assert "| pc | wolf_original | lwsmf |" in markdown
+    assert "| android | hbox_mv | lwsmf |" in markdown
+
+    storage = markdown.split("## 2. D1 静态体积", 1)[1].split(
+        "## 3. 相对跑分", 1
+    )[0]
+    engine_rows: list[tuple[str, str]] = []
+    for line in storage.splitlines():
+        if line.startswith("| pc |") or line.startswith("| android |"):
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            engine_rows.append((cells[0], cells[1]))
+    assert engine_rows == [
+        ("pc", "wolf_original"),
+        ("pc", "imouto_life_monochrome"),
+        ("pc", "lwsmf"),
+        ("android", "hbox_mv"),
+        ("android", "imouto_life_monochrome"),
+        ("android", "lwsmf"),
+    ]
+
+    raw = markdown.split("### 4.1 帧率与资源", 1)[1].split(
+        "### 4.2 延迟与功耗温控", 1
+    )[0]
+    assert "| pc | lwsmf | S1 |" in raw
+    assert "| android | lwsmf | S4 |" in raw
+
+    assert len(rendered.chart_paths) == 4
+    for chart_path in rendered.chart_paths:
+        assert chart_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")

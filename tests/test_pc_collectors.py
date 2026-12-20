@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,13 +24,17 @@ from scripts.pc.run_pc_bench import (
     PRESENTMON_EXIT_GRACE_SECONDS,
     PRESENTMON_STARTUP_WAIT_SECONDS,
     PRESENTMON_TIMED_STOP_MARGIN_SECONDS,
+    PcBenchError,
+    PcTarget,
     PreflightError,
     _ensure_scripts_for_workload,
+    _load_target,
     _presentmon_timed_duration,
     check_runtime_preconditions,
     load_pc_config,
     parse_args,
     parse_typeperf_vram_csv,
+    target_environment,
 )
 from scripts.pc.storage_probe import MB_DIVISOR, probe_storage
 
@@ -333,6 +338,7 @@ def test_example_pc_config_and_argument_parser() -> None:
     assert set(config.targets) == {
         "wolf_original",
         "imouto_life_monochrome",
+        "lwsmf",
     }
     assert config.window_width == 1024
     assert config.window_height == 576
@@ -341,6 +347,33 @@ def test_example_pc_config_and_argument_parser() -> None:
     assert config.workloads["S2"].prepare_script.is_file()
     assert config.workloads["S3a"].workload_script.is_file()
     assert config.workloads["S3b"].prepare_script.is_file()
+
+    lwsmf = config.targets["lwsmf"]
+    assert lwsmf.display_name == "LWSMF (Godot C#)"
+    assert lwsmf.executable_path.name == "Lwsmf.exe"
+    assert lwsmf.process_name == "Lwsmf.exe"
+    assert lwsmf.package_path is not None
+    assert lwsmf.package_path.name == "package.zip"
+    assert lwsmf.env == {}
+    assert lwsmf.launch_args == ()
+    assert lwsmf.save_excludes == ()
+    expected_references = {
+        "S1": "lwsmf_title.png",
+        "S2": "lwsmf_bedroom.png",
+        "S3a": "lwsmf_bedroom.png",
+        "S3b": "lwsmf_night_ui.png",
+    }
+    ilm = config.targets["imouto_life_monochrome"]
+    for workload_id, reference_name in expected_references.items():
+        override = lwsmf.d2_reference_overrides[workload_id]
+        assert override.reference_image.name == reference_name
+        assert override.roi == ilm.d2_reference_overrides[workload_id].roi
+        assert override.mse_threshold == pytest.approx(
+            ilm.d2_reference_overrides[workload_id].mse_threshold
+        )
+        assert override.ssim_threshold == pytest.approx(
+            ilm.d2_reference_overrides[workload_id].ssim_threshold
+        )
 
     args = parse_args(
         [
@@ -359,6 +392,148 @@ def test_example_pc_config_and_argument_parser() -> None:
     assert args.rounds == 1
     assert args.round_start == 1
     assert args.cache_state == "warm"
+
+
+def _example_pc_config() -> dict:
+    return json.loads(
+        (ROOT_DIR / "configs" / "pc_targets.example.json").read_text(
+            encoding="utf-8-sig"
+        )
+    )
+
+
+def _write_pc_config(tmp_path: Path, config: dict) -> Path:
+    path = tmp_path / "pc_targets.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    return path
+
+
+def test_pc_config_parses_target_env_overrides(tmp_path: Path) -> None:
+    config = _example_pc_config()
+    config["targets"][2]["env"] = {
+        "LWSMF_SAVE_DIR": "C:/BenchSaves/lwsmf",
+        "LWSMF_EXTRA": "",
+    }
+    loaded = load_pc_config(_write_pc_config(tmp_path, config))
+    assert loaded.targets["lwsmf"].env == {
+        "LWSMF_SAVE_DIR": "C:/BenchSaves/lwsmf",
+        "LWSMF_EXTRA": "",
+    }
+    assert loaded.targets["wolf_original"].env == {}
+    assert loaded.targets["imouto_life_monochrome"].env == {}
+
+
+@pytest.mark.parametrize(
+    "bad_env",
+    [
+        [],
+        "C:/BenchSaves/lwsmf",
+        None,
+        42,
+        {"LWSMF_SAVE_DIR": 1},
+        {"LWSMF_SAVE_DIR": None},
+        {"LWSMF_SAVE_DIR": ["C:/BenchSaves/lwsmf"]},
+        {"": "C:/BenchSaves/lwsmf"},
+    ],
+)
+def test_pc_config_rejects_invalid_target_env(
+    tmp_path: Path, bad_env: object
+) -> None:
+    config = _example_pc_config()
+    config["targets"][2]["env"] = bad_env
+    with pytest.raises(PcBenchError, match=r"targets\[2\]\.env"):
+        load_pc_config(_write_pc_config(tmp_path, config))
+
+
+def test_pc_target_env_rejects_non_string_keys(tmp_path: Path) -> None:
+    raw_target = {
+        "engine_id": "lwsmf",
+        "display_name": "LWSMF (Godot C#)",
+        "engine_version": "test",
+        "executable_path": "C:/Games/LWSMF/Lwsmf.exe",
+        "process_name": "Lwsmf.exe",
+        "install_dir": "C:/Games/LWSMF",
+        "env": {1: "C:/BenchSaves/lwsmf"},
+    }
+    with pytest.raises(PcBenchError, match="env"):
+        _load_target(tmp_path, raw_target, 0)
+
+
+def test_target_environment_merges_target_env_over_os_environ(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("IMB_PARENT_ONLY", "parent")
+    monkeypatch.setenv("LWSMF_SAVE_DIR", "parent-save")
+    target = PcTarget(
+        engine_id="lwsmf",
+        display_name="LWSMF (Godot C#)",
+        engine_version="test",
+        executable_path=tmp_path / "Lwsmf.exe",
+        process_name="Lwsmf.exe",
+        install_dir=tmp_path,
+        package_path=None,
+        launch_args=(),
+        save_excludes=(),
+        d2_reference_overrides={},
+        env={"LWSMF_SAVE_DIR": "C:/BenchSaves/lwsmf", "IMB_EXTRA": "1"},
+    )
+    environment = target_environment(target)
+    assert environment["IMB_PARENT_ONLY"] == "parent"
+    assert environment["LWSMF_SAVE_DIR"] == "C:/BenchSaves/lwsmf"
+    assert environment["IMB_EXTRA"] == "1"
+    assert "PATH" in environment
+
+
+def test_pc_d2_sub_pass_forwards_target_env_to_latency_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as run_pc_bench_module
+    from scripts.pc.latency_capture import PcD2Settings
+
+    captured: dict[str, object] = {}
+
+    def fake_capture(**kwargs: object) -> object:
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(
+        run_pc_bench_module, "capture_d2_latency", fake_capture
+    )
+    target = SimpleNamespace(
+        engine_id="lwsmf",
+        executable_path=tmp_path / "Lwsmf.exe",
+        launch_args=("--foo",),
+        env={"LWSMF_SAVE_DIR": "C:/BenchSaves/lwsmf"},
+    )
+    workload = SimpleNamespace(workload_id="S1", launch_args=())
+    config = SimpleNamespace(window_width=1024, window_height=576)
+    settings = PcD2Settings(
+        kind="cold_start_tti",
+        reference_image=tmp_path / "lwsmf_title.png",
+        record_seconds=20.0,
+        roi=None,
+        mse_threshold=100.0,
+        ssim_threshold=0.98,
+        consecutive_frames=3,
+    )
+    run_pc_bench_module._run_d2_sub_pass(
+        config=config,  # type: ignore[arg-type]
+        target=target,  # type: ignore[arg-type]
+        workload=workload,  # type: ignore[arg-type]
+        settings=settings,
+        prepare_script=None,
+        run_dir=tmp_path / "run",
+    )
+    assert captured["target_env"] == {
+        "LWSMF_SAVE_DIR": "C:/BenchSaves/lwsmf"
+    }
+    assert captured["kind"] == "cold_start_tti"
+    assert captured["target_command"] == [
+        str(tmp_path / "Lwsmf.exe"),
+        "--foo",
+    ]
 
 
 def test_pc_workload_hooks_are_required_only_for_prepared_workloads() -> None:

@@ -597,7 +597,19 @@ def test_example_android_config_and_argument_parsers() -> None:
     config = load_android_config(
         ROOT_DIR / "configs" / "android_targets.example.json"
     )
-    assert set(config.targets) == {"hbox_mv", "imouto_life_monochrome"}
+    assert set(config.targets) == {
+        "hbox_mv",
+        "imouto_life_monochrome",
+        "lwsmf",
+    }
+    lwsmf = config.targets["lwsmf"]
+    assert lwsmf.display_name == "LWSMF (Godot C#)"
+    assert lwsmf.package_name == "com.lwsmf.remake"
+    assert lwsmf.main_activity == "<LWSMF_MAIN_ACTIVITY>"
+    assert lwsmf.surfaceflinger_layer == "<LWSMF_SURFACEFLINGER_LAYER>"
+    assert lwsmf.bedroom_reference is None
+    assert lwsmf.recovery_dialog_reference is None
+    assert lwsmf.d2_reference_overrides == {}
     assert config.workloads["S1"].capture_seconds == pytest.approx(36.0)
     assert (
         config.workloads["S3b"].save_entry

@@ -39,6 +39,18 @@
       "bedroom_reference": null,
       "recovery_dialog_reference": null,
       "d2_reference_overrides": {}
+    },
+    {
+      "engine_id": "lwsmf",
+      "display_name": "LWSMF (Godot C#)",
+      "engine_version": "replace-with-release-version",
+      "package_name": "com.lwsmf.remake",
+      "main_activity": "<LWSMF_MAIN_ACTIVITY>",
+      "surfaceflinger_layer": "<LWSMF_SURFACEFLINGER_LAYER>",
+      "wireless_adb_address": "<DEVICE_IP>:5555",
+      "bedroom_reference": null,
+      "recovery_dialog_reference": null,
+      "d2_reference_overrides": {}
     }
   ],
   "workloads": [
