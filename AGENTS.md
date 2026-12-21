@@ -26,5 +26,5 @@
 pytest -q
 ```
 
-- 涉及 `scripts/report/` 改动：必须通过合成 fixture 端到端测试（几何平均算分、防除零地板、1000 分封顶、极差 > 15% 抖动告警、Markdown + PNG 渲染）。
+- 涉及 `scripts/report/` 改动：必须通过合成 fixture 端到端测试（`scoring_version = 2.0` 阻尼幂律算分、三种归一化模式、`[25, 400]` 双边对称封顶、几何平均、极差 > 15% 抖动告警、Markdown + PNG 渲染）。
 - 涉及 `scripts/pc/` 或 `scripts/android/` 改动：必须至少通过参数解析、CSV/输出解析器的离线单元测试；真机/实测项若当前环境不可运行，须在交付说明中显式标注 `needs-runtime`。

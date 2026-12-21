@@ -34,6 +34,9 @@ METRIC_SECTIONS = (
     "resources",
     "power_thermal",
 )
+VALID_SCORING_MODES = frozenset(
+    {"ratio_deficit", "excess_over_floor", "damped_lower"}
+)
 
 
 class ScoringError(ValueError):
@@ -58,6 +61,10 @@ class MetricScore:
     raw_score: float
     score: float
     capped: bool
+    clamped_low: bool = False
+    effective_baseline: float | None = None
+    effective_candidate: float | None = None
+    mode: str = "damped_lower"
 
 
 def _is_finite_number(value: Any) -> bool:
@@ -225,10 +232,20 @@ def load_scoring_config(path: str | Path = DEFAULT_WEIGHTS_PATH) -> dict[str, An
             f"scoring config must declare suite={SUITE_NAME!r} "
             f"and spec_version={SPEC_VERSION!r}"
         )
-    for key in ("score_cap", "jitter_threshold"):
+    scoring_version = config.get("scoring_version", "2.0")
+    if not isinstance(scoring_version, str) or not scoring_version.strip():
+        raise ScoringError("scoring config scoring_version must be a non-empty string")
+    for key in ("score_floor", "score_cap", "jitter_threshold"):
         value = config.get(key)
         if not _is_finite_number(value) or float(value) <= 0.0:
             raise ScoringError(f"scoring config {key} must be a finite number > 0")
+    score_floor = float(config["score_floor"])
+    score_cap = float(config["score_cap"])
+    if not (0.0 < score_floor < 100.0 < score_cap):
+        raise ScoringError(
+            "scoring config must satisfy "
+            "0 < score_floor < 100 < score_cap"
+        )
 
     baseline_engines = config.get("baseline_engines")
     if not isinstance(baseline_engines, dict) or not baseline_engines:
@@ -304,11 +321,36 @@ def _validate_metric_config(
         raise ScoringError(
             f"{context}/{metric.get('id', '?')}: direction must be lower or higher"
         )
-    epsilon = metric.get("epsilon")
-    if not _is_finite_number(epsilon) or float(epsilon) <= 0.0:
+    mode = metric.get("mode")
+    if mode not in VALID_SCORING_MODES:
         raise ScoringError(
-            f"{context}/{metric.get('id', '?')}: epsilon must be a finite number > 0"
+            f"{context}/{metric.get('id', '?')}: mode must be one of "
+            f"{sorted(VALID_SCORING_MODES)}"
         )
+    delta = metric.get("delta")
+    if not _is_finite_number(delta) or float(delta) <= 0.0:
+        raise ScoringError(
+            f"{context}/{metric.get('id', '?')}: delta must be a finite number > 0"
+        )
+    gamma = metric.get("gamma")
+    if not _is_finite_number(gamma) or not (0.0 < float(gamma) <= 1.0):
+        raise ScoringError(
+            f"{context}/{metric.get('id', '?')}: "
+            "gamma must be a finite number in (0, 1]"
+        )
+    if mode in {"ratio_deficit", "excess_over_floor"}:
+        pace_metric = metric.get("pace_metric")
+        if not isinstance(pace_metric, str) or not pace_metric.strip():
+            raise ScoringError(
+                f"{context}/{metric.get('id', '?')}: "
+                f"{mode} requires a non-empty pace_metric"
+            )
+        target_fps = metric.get("target_fps")
+        if not _is_finite_number(target_fps) or float(target_fps) <= 0.0:
+            raise ScoringError(
+                f"{context}/{metric.get('id', '?')}: "
+                f"{mode} requires target_fps > 0"
+            )
 
 
 def geometric_mean(values: Sequence[float]) -> float:
@@ -343,34 +385,121 @@ def weighted_geometric_mean(
 def calculate_metric_score(
     baseline_value: float,
     candidate_value: float,
-    direction: str,
-    epsilon: float,
-    score_cap: float,
+    *,
+    mode: str,
+    delta: float,
+    gamma: float,
+    score_floor: float = 25.0,
+    score_cap: float = 400.0,
+    baseline_pace: float | None = None,
+    candidate_pace: float | None = None,
+    target_fps: float = 60.0,
 ) -> MetricScore:
-    values = (baseline_value, candidate_value, epsilon, score_cap)
-    if any(not _is_finite_number(value) for value in values):
-        raise ValueError("metric score inputs must be finite numbers")
-    if epsilon <= 0.0:
-        raise ValueError("epsilon must be > 0")
-    if score_cap <= 0.0:
-        raise ValueError("score_cap must be > 0")
+    if mode not in VALID_SCORING_MODES:
+        raise ValueError(f"unsupported scoring mode: {mode!r}")
+    core_values = (
+        baseline_value,
+        candidate_value,
+        delta,
+        gamma,
+        score_floor,
+        score_cap,
+        target_fps,
+    )
+    if any(not _is_finite_number(value) for value in core_values):
+        raise ValueError("score inputs must be finite numbers")
+    if float(delta) <= 0.0:
+        raise ValueError("delta must be > 0")
+    if not (0.0 < float(gamma) <= 1.0):
+        raise ValueError("gamma must be in (0, 1]")
+    if not (0.0 < float(score_floor) < 100.0 < float(score_cap)):
+        raise ValueError("must satisfy 0 < score_floor < 100 < score_cap")
+    if float(target_fps) <= 0.0:
+        raise ValueError("target_fps must be > 0")
 
-    if direction == "lower":
-        if baseline_value < 0.0:
-            raise ValueError("lower-is-better baseline value must be >= 0")
-        raw_score = 100.0 * baseline_value / max(candidate_value, epsilon)
-    elif direction == "higher":
-        if candidate_value < 0.0:
-            raise ValueError("higher-is-better candidate value must be >= 0")
-        raw_score = 100.0 * candidate_value / max(baseline_value, epsilon)
+    baseline = float(baseline_value)
+    candidate = float(candidate_value)
+    delta_value = float(delta)
+    gamma_value = float(gamma)
+    target = float(target_fps)
+
+    if mode == "ratio_deficit":
+        if baseline_pace is None or candidate_pace is None:
+            raise ValueError(
+                "ratio_deficit requires baseline_pace and candidate_pace"
+            )
+        if not (
+            _is_finite_number(baseline_pace)
+            and _is_finite_number(candidate_pace)
+        ):
+            raise ValueError("pace values must be finite numbers")
+        baseline_ratio = max(
+            0.0,
+            min(1.0, baseline / max(float(baseline_pace), target)),
+        )
+        candidate_ratio = max(
+            0.0,
+            min(1.0, candidate / max(float(candidate_pace), target)),
+        )
+        baseline_deficit = 1.0 - baseline_ratio
+        candidate_deficit = 1.0 - candidate_ratio
+        raw_score = 100.0 * (
+            (
+                (baseline_deficit + delta_value)
+                / (candidate_deficit + delta_value)
+            )
+            ** gamma_value
+        )
+        effective_baseline = baseline_ratio
+        effective_candidate = candidate_ratio
+    elif mode == "excess_over_floor":
+        if baseline_pace is None or candidate_pace is None:
+            raise ValueError(
+                "excess_over_floor requires baseline_pace and candidate_pace"
+            )
+        if not (
+            _is_finite_number(baseline_pace)
+            and _is_finite_number(candidate_pace)
+        ):
+            raise ValueError("pace values must be finite numbers")
+        baseline_floor = min(
+            1000.0 / max(float(baseline_pace), 1.0),
+            1000.0 / target,
+        )
+        candidate_floor = min(
+            1000.0 / max(float(candidate_pace), 1.0),
+            1000.0 / target,
+        )
+        effective_baseline = max(0.0, baseline - baseline_floor)
+        effective_candidate = max(0.0, candidate - candidate_floor)
+        raw_score = 100.0 * (
+            (
+                (effective_baseline + delta_value)
+                / (effective_candidate + delta_value)
+            )
+            ** gamma_value
+        )
     else:
-        raise ValueError("direction must be 'lower' or 'higher'")
+        effective_baseline = max(0.0, baseline)
+        effective_candidate = max(0.0, candidate)
+        raw_score = 100.0 * (
+            (
+                (effective_baseline + delta_value)
+                / (effective_candidate + delta_value)
+            )
+            ** gamma_value
+        )
 
     capped = raw_score > score_cap
+    clamped_low = raw_score < score_floor
     return MetricScore(
         raw_score=raw_score,
-        score=min(raw_score, score_cap),
+        score=max(float(score_floor), min(raw_score, float(score_cap))),
         capped=capped,
+        clamped_low=clamped_low,
+        effective_baseline=effective_baseline,
+        effective_candidate=effective_candidate,
+        mode=mode,
     )
 
 
@@ -397,19 +526,13 @@ def _metric_median(
     workload_id: str,
     metric_path: str,
     role: str,
-) -> float:
+) -> float | None:
     aggregate = index.get((platform_group, engine_id, workload_id))
     if aggregate is None:
-        raise ScoringError(
-            f"{platform_group}/{workload_id}: missing {role} aggregate for "
-            f"engine {engine_id!r}"
-        )
+        return None
     metric = aggregate.get("metrics", {}).get(metric_path)
     if not isinstance(metric, Mapping) or not _is_finite_number(metric.get("median")):
-        raise ScoringError(
-            f"{platform_group}/{engine_id}/{workload_id}/{metric_path}: "
-            f"missing {role} median"
-        )
+        return None
     return float(metric["median"])
 
 
@@ -420,7 +543,9 @@ def evaluate_scores(
     present_groups = {
         str(aggregate["platform_group"]) for aggregate in aggregates
     }
+    score_floor = float(config["score_floor"])
     score_cap = float(config["score_cap"])
+    scoring_version = str(config.get("scoring_version", "2.0"))
     baseline_engines = config["baseline_engines"]
     candidate_engine = str(config["candidate_engine_id"])
     results: list[dict[str, Any]] = []
@@ -435,6 +560,7 @@ def evaluate_scores(
         }
         subscore_results: dict[str, dict[str, Any]] = {}
         all_metrics: list[dict[str, Any]] = []
+        missing_metrics: list[dict[str, Any]] = []
 
         for subscore_name, subscore_config in group_config["subscores"].items():
             metric_results: list[dict[str, Any]] = []
@@ -455,28 +581,89 @@ def evaluate_scores(
                     str(metric_config["metric"]),
                     "candidate",
                 )
+                mode = str(metric_config["mode"])
+                baseline_pace: float | None = None
+                candidate_pace: float | None = None
+                missing_fields: list[str] = []
+                if baseline_value is None:
+                    missing_fields.append("baseline_value")
+                if candidate_value is None:
+                    missing_fields.append("candidate_value")
+                if mode in {"ratio_deficit", "excess_over_floor"}:
+                    pace_metric = str(metric_config["pace_metric"])
+                    baseline_pace = _metric_median(
+                        index,
+                        group_name,
+                        baseline_engine,
+                        str(metric_config["workload_id"]),
+                        pace_metric,
+                        "baseline pace",
+                    )
+                    candidate_pace = _metric_median(
+                        index,
+                        group_name,
+                        candidate_engine,
+                        str(metric_config["workload_id"]),
+                        pace_metric,
+                        "candidate pace",
+                    )
+                    if baseline_pace is None:
+                        missing_fields.append("baseline_pace")
+                    if candidate_pace is None:
+                        missing_fields.append("candidate_pace")
+                if missing_fields:
+                    missing_metrics.append(
+                        {
+                            "id": str(metric_config["id"]),
+                            "workload_id": str(metric_config["workload_id"]),
+                            "metric": str(metric_config["metric"]),
+                            "missing_fields": missing_fields,
+                        }
+                    )
+                    continue
+                assert baseline_value is not None
+                assert candidate_value is not None
                 score = calculate_metric_score(
                     baseline_value,
                     candidate_value,
-                    str(metric_config["direction"]),
-                    float(metric_config["epsilon"]),
-                    score_cap,
+                    mode=mode,
+                    delta=float(metric_config["delta"]),
+                    gamma=float(metric_config["gamma"]),
+                    score_floor=score_floor,
+                    score_cap=score_cap,
+                    baseline_pace=baseline_pace,
+                    candidate_pace=candidate_pace,
+                    target_fps=float(metric_config.get("target_fps", 60.0)),
                 )
                 detail = {
                     "id": str(metric_config["id"]),
                     "workload_id": str(metric_config["workload_id"]),
                     "metric": str(metric_config["metric"]),
                     "direction": str(metric_config["direction"]),
-                    "epsilon": float(metric_config["epsilon"]),
+                    "mode": score.mode,
+                    "delta": float(metric_config["delta"]),
+                    "gamma": float(metric_config["gamma"]),
+                    "pace_metric": metric_config.get("pace_metric"),
+                    "target_fps": metric_config.get("target_fps"),
                     "baseline_value": baseline_value,
                     "candidate_value": candidate_value,
+                    "baseline_pace": baseline_pace,
+                    "candidate_pace": candidate_pace,
+                    "effective_baseline": score.effective_baseline,
+                    "effective_candidate": score.effective_candidate,
                     "raw_score": score.raw_score,
                     "score": score.score,
                     "capped": score.capped,
+                    "clamped_low": score.clamped_low,
                 }
                 metric_results.append(detail)
                 all_metrics.append(detail)
 
+            if not metric_results:
+                raise ScoringError(
+                    f"{group_name}/{subscore_name}: no complete metrics "
+                    f"remain after excluding missing samples"
+                )
             subscore_value = geometric_mean(
                 [float(metric["score"]) for metric in metric_results]
             )
@@ -498,17 +685,30 @@ def evaluate_scores(
         capped_ids = [
             str(metric["id"]) for metric in all_metrics if bool(metric["capped"])
         ]
+        clamped_low_ids = [
+            str(metric["id"])
+            for metric in all_metrics
+            if bool(metric["clamped_low"])
+        ]
+        overall_clamped_low = overall_score < score_floor
+        overall_capped = overall_score > score_cap
+        overall_score = max(score_floor, min(overall_score, score_cap))
         results.append(
             {
                 "platform_group": group_name,
                 "baseline_engine_id": baseline_engine,
                 "candidate_engine_id": candidate_engine,
                 "baseline_score": 100.0,
-                "overall_score": min(overall_score, score_cap),
-                "overall_capped": overall_score > score_cap,
+                "overall_score": overall_score,
+                "overall_capped": overall_capped,
+                "overall_clamped_low": overall_clamped_low,
+                "scoring_version": scoring_version,
+                "score_floor": score_floor,
                 "score_cap": score_cap,
                 "subscores": subscore_results,
                 "capped_metric_ids": capped_ids,
+                "clamped_low_metric_ids": clamped_low_ids,
+                "missing_metrics": missing_metrics,
             }
         )
     return results
@@ -538,10 +738,12 @@ def build_aggregate_payload(
     bundle: AggregateBundle,
     scores: Sequence[Mapping[str, Any]],
     weights_path: str | Path,
+    scoring_version: str = "2.0",
 ) -> dict[str, Any]:
     return {
         "suite": SUITE_NAME,
         "spec_version": SPEC_VERSION,
+        "scoring_version": scoring_version,
         "weights_sha256": file_sha256(weights_path),
         "aggregate_count": len(bundle.aggregates),
         "aggregates": list(bundle.aggregates),
@@ -555,6 +757,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--input",
+        "--raw-dir",
+        dest="input",
         default="raw_data",
         help="Directory containing raw_data/<run_id> captures.",
     )
@@ -565,6 +769,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--output",
+        "--out",
+        dest="output",
         help="Optional JSON output path; stdout is used when omitted.",
     )
     args = parser.parse_args(argv)
@@ -573,7 +779,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = load_scoring_config(args.weights)
         bundle = aggregate_directory(args.input, args.weights)
         scores = evaluate_scores(bundle.aggregates, config)
-        payload = build_aggregate_payload(bundle, scores, args.weights)
+        payload = build_aggregate_payload(
+            bundle,
+            scores,
+            args.weights,
+            scoring_version=str(config.get("scoring_version", "2.0")),
+        )
     except (OSError, ValueError, SchemaValidationError, ScoringError) as exc:
         print(f"aggregate failed: {exc}", file=sys.stderr)
         return 1

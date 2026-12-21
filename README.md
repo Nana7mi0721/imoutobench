@@ -14,7 +14,8 @@
 
 - `run_meta.json` / `summary_metrics.json` 严格校验；
 - 按平台组、引擎和剧本聚合多轮中位数、最小值、最大值与极差；
-- 相对基准分、子项几何平均、加权几何平均综合分与 1000 分封顶；
+- `scoring_version = 2.0` 阻尼幂律相对分、子项几何平均、加权几何平均综合分与
+  `[25, 400]` 对称双边封顶；
 - Markdown 报告和 PC / Android 分组 PNG 图表。
 - PC 黑盒采集：PresentMon CSV 解析、进程树 1 Hz 资源采样、可选 VRAM、
   存储体积探测与基于视频参考帧的 TTI/读档/夜间 UI 延迟检测。

@@ -195,7 +195,11 @@ def _render_score_chart(
         else f"{_group_label(platform_group, cjk)} Overall Score"
     )
     axis.set_title(title, pad=14)
-    axis.set_ylim(0.0, max(120.0, min(1100.0, max(values) * 1.18)))
+    score_cap = float(score.get("score_cap", 400.0))
+    axis.set_ylim(
+        0.0,
+        max(120.0, min(score_cap * 1.12, max(values) * 1.18)),
+    )
     axis.grid(axis="y", alpha=0.25, linewidth=0.8)
     axis.set_axisbelow(True)
     axis.spines["top"].set_visible(False)
@@ -516,17 +520,46 @@ def _build_storage_section(
 
 
 def _build_score_section(scores: Sequence[Mapping[str, Any]]) -> list[str]:
+    scoring_versions = sorted(
+        {str(score.get("scoring_version", "2.0")) for score in scores}
+    )
+    score_floors = sorted(
+        {float(score.get("score_floor", 25.0)) for score in scores}
+    )
+    score_caps = sorted(
+        {float(score.get("score_cap", 400.0)) for score in scores}
+    )
+    version_text = ", ".join(scoring_versions) if scoring_versions else "2.0"
+    floor_text = (
+        ", ".join(f"{value:g}" for value in score_floors)
+        if score_floors
+        else "25"
+    )
+    cap_text = (
+        ", ".join(f"{value:g}" for value in score_caps)
+        if score_caps
+        else "400"
+    )
     lines = [
         "## 3. 相对跑分",
         "",
-        "基准引擎按定义记为 100 分；重构版使用单项 1000 分封顶后的加权几何平均。",
+        (
+            "基准引擎按定义记为 100 分；重构版采用 "
+            f"v{version_text} 阻尼幂律相对分（单项 `[{floor_text}, {cap_text}]` "
+            "对称封顶）与加权几何平均。"
+        ),
         "",
-        "| 平台组 | 基准引擎（=100） | 重构版 | 综合分 | 触发单项封顶 |",
+        "| 平台组 | 基准引擎（=100） | 重构版 | 综合分 | 触界单项 |",
         "| --- | --- | --- | ---: | --- |",
     ]
     for score in scores:
         capped = score.get("capped_metric_ids") or []
-        capped_text = ", ".join(str(item) for item in capped) if capped else "无"
+        clamped_low = score.get("clamped_low_metric_ids") or []
+        boundary_items = [
+            *(f"{item}（触上限）" for item in capped),
+            *(f"{item}（触下限）" for item in clamped_low),
+        ]
+        boundary_text = ", ".join(boundary_items) if boundary_items else "无"
         lines.append(
             "| "
             + " | ".join(
@@ -536,7 +569,7 @@ def _build_score_section(scores: Sequence[Mapping[str, Any]]) -> list[str]:
                     score["baseline_engine_id"],
                     score["candidate_engine_id"],
                     f"{float(score['overall_score']):.2f}",
-                    capped_text,
+                    boundary_text,
                 )
             )
             + " |"
@@ -547,14 +580,55 @@ def _build_score_section(scores: Sequence[Mapping[str, Any]]) -> list[str]:
             "",
             "### 3.1 子项与单项得分",
             "",
-            "| 平台组 | 子项 | 权重 | 子项分 | 单项 | 基准值 | 重构版值 | 原始单项分 | 计分 | 封顶 |",
-            "| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |",
+            "| 平台组 | 子项 | 权重 | 子项分 | 单项 | 方向 | 模式 | 归一化基数（基准 / 重构） | 基准值 | 重构版值 | 原始单项分 | 计分 | 触界状态 |",
+            "| --- | --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
         ]
     )
     for score in scores:
         for subscore_name, subscore in score["subscores"].items():
             for metric in subscore["metrics"]:
                 metric_path = str(metric["metric"])
+                mode = str(metric.get("mode", "damped_lower"))
+                direction = (
+                    "越高越优"
+                    if metric.get("direction") == "higher"
+                    else "越低越优"
+                )
+                effective_baseline = metric.get("effective_baseline")
+                effective_candidate = metric.get("effective_candidate")
+                if (
+                    isinstance(effective_baseline, (int, float))
+                    and not isinstance(effective_baseline, bool)
+                    and isinstance(effective_candidate, (int, float))
+                    and not isinstance(effective_candidate, bool)
+                ):
+                    if mode == "ratio_deficit":
+                        normalization_basis = (
+                            f"R_B={float(effective_baseline):.4f}; "
+                            f"R_C={float(effective_candidate):.4f}"
+                        )
+                    elif mode == "excess_over_floor":
+                        normalization_basis = (
+                            "E_B="
+                            f"{_format_metric_value(metric_path, float(effective_baseline))}; "
+                            "E_C="
+                            f"{_format_metric_value(metric_path, float(effective_candidate))}"
+                        )
+                    else:
+                        normalization_basis = (
+                            "B'="
+                            f"{_format_metric_value(metric_path, float(effective_baseline))}; "
+                            "C'="
+                            f"{_format_metric_value(metric_path, float(effective_candidate))}"
+                        )
+                else:
+                    normalization_basis = "—"
+                if bool(metric.get("capped")):
+                    boundary_status = "触上限"
+                elif bool(metric.get("clamped_low")):
+                    boundary_status = "触下限"
+                else:
+                    boundary_status = "否"
                 lines.append(
                     "| "
                     + " | ".join(
@@ -565,6 +639,9 @@ def _build_score_section(scores: Sequence[Mapping[str, Any]]) -> list[str]:
                             f"{100.0 * float(subscore['weight']):.0f}%",
                             f"{float(subscore['score']):.2f}",
                             metric["id"],
+                            direction,
+                            mode,
+                            normalization_basis,
                             _format_metric_value(
                                 metric_path, float(metric["baseline_value"])
                             ),
@@ -573,11 +650,26 @@ def _build_score_section(scores: Sequence[Mapping[str, Any]]) -> list[str]:
                             ),
                             f"{float(metric['raw_score']):.2f}",
                             f"{float(metric['score']):.2f}",
-                            "是" if metric["capped"] else "否",
+                            boundary_status,
                         )
                     )
                     + " |"
                 )
+    missing = [
+        (
+            str(score["platform_group"]),
+            ", ".join(
+                str(item.get("id", item))
+                for item in score.get("missing_metrics", [])
+            ),
+        )
+        for score in scores
+        if score.get("missing_metrics")
+    ]
+    if missing:
+        lines.extend(["", "缺失采样而未计分的指标："])
+        for platform_group, ids in missing:
+            lines.append(f"- `{platform_group}`：{ids}。")
     return lines
 
 
@@ -806,6 +898,7 @@ def _build_disclosure_section(
     bundle: AggregateBundle,
     input_path: Path,
     weights_path: Path,
+    config: Mapping[str, Any],
     output_paths: Sequence[Path] = (),
 ) -> list[str]:
     s3b_entries: set[tuple[str, str, str]] = set()
@@ -950,7 +1043,19 @@ def _build_disclosure_section(
     lines = [
         "## 7. 版本、口径与已知偏差",
         "",
-        f"- 规范版本：`1.1`；配置摘要：`{file_sha256(weights_path)}`。",
+        (
+            "- 规范版本：`1.1`；"
+            f"计分引擎：`{config.get('scoring_version', '2.0')}`；"
+            f"对称区间：`[{float(config['score_floor']):g}, "
+            f"{float(config['score_cap']):g}]`；"
+            f"配置摘要：`{file_sha256(weights_path)}`。"
+        ),
+        (
+            "- 计分口径：1% Low 以 `max(avg_fps, target_fps)` 归一化稳定比并对"
+            "相对缺口计分；P99 先扣除 `min(1000/avg_fps, 1000/target_fps)` "
+            "帧时地板，再对超调量计分；其余越低越优指标使用带 `delta` 的"
+            "阻尼幂律。子项与综合分分别使用等权和加权几何平均。"
+        ),
         f"- 报告脚本集 SHA-256：`{_suite_script_digest()}`。",
         (
             f"- 代码库版本：`{revision[:12]}`（工作区：{dirty or '未知'}）。"
@@ -1077,7 +1182,8 @@ def build_markdown_report(
     lines = [
         f"# {title}",
         "",
-        "> 套件：`ImoutoBench` ｜ 规范：`v1.1` ｜ "
+        "> 套件：`ImoutoBench` ｜ 采集规范：`v1.1` ｜ "
+        f"计分引擎：`v{config.get('scoring_version', '2.0')}` ｜ "
         f"生成时间：`{generated_at}`",
         "",
     ]
@@ -1108,7 +1214,7 @@ def build_markdown_report(
     output_paths = [report_path, *(path.parent for path in chart_paths)]
     lines.extend(
         _build_disclosure_section(
-            bundle, input_path, weights_path, output_paths
+            bundle, input_path, weights_path, config, output_paths
         )
     )
     if rust_baseline_scenarios:
@@ -1193,11 +1299,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--input",
+        "--raw-dir",
+        dest="input",
         default="raw_data",
         help="Directory containing raw_data/<run_id> captures.",
     )
     parser.add_argument(
         "--out",
+        "--output-dir",
+        dest="out",
         default="reports",
         help="Output directory, or an explicit .md report path.",
     )
@@ -1222,7 +1332,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--jitter-note",
         help=(
             "Explanation recorded after jitter rounds when discrete counters "
-            "or residual environmental noise still exceed the 15% threshold."
+            "or residual environmental noise still exceed the 15%% threshold."
         ),
     )
     args = parser.parse_args(argv)

@@ -286,20 +286,57 @@ Android `collection` 段必须保留采集环境与实际通道证据，至少�
 
 ## 7. 跑分归一化与综合评分算法
 
-为提供直观的跨引擎对比视图，`ImoutoBench` 采用**相对基准分 + 加权几何平均**算法（与 SPEC / Geekbench 同源，保证乘除对称性且不受单一量纲支配）。
+为提供直观的跨引擎对比视图，`ImoutoBench` 从计分引擎 `2.0` 起采用**阻尼幂律相对分 + 加权几何平均**。采集协议版本与计分算法版本相互独立：`spec_version` 保持 `1.1`，既有 `raw_data/` 无需修改；`scoring_version` 标识计分模型，当前为 `2.0`。
 
 ### 7.1 单项得分换算
 
-在每个平台分组内，将对照组（PC 组为原版 WOLF，Android 组为 HBOX MV）的各项中位数基准值设为 $B_i$，重构版中位数为 $C_i$：
+在每个平台分组内，将对照组（PC 组为原版 WOLF，Android 组为 HBOX MV）的中位数记为 $B_i$，候选重构版的中位数记为 $C_i$。所有 `mode`、`delta`、`gamma`、`pace_metric` 与 `target_fps` 均由 `configs/scoring_weights.json` 提供：
 
-- **越小越好的指标**（耗时、P99 帧时间、内存、CPU、功耗、包体）：
-  $$S_i = 100 \times \frac{B_i}{\max(C_i,\ \epsilon_i)}$$
-- **越大越好的指标**（1% Low FPS）：
-  $$S_i = 100 \times \frac{C_i}{\max(B_i,\ \epsilon_i)}$$
+1. **`ratio_deficit`（1% Low FPS）**
+   同步读取同组同场景的 `frame_pacing.avg_fps` 为 $A_B$、$A_C$，目标帧率为 $F_0=60$：
 
-其中 $\epsilon_i$ 为防除零地板值（例如耗时取 `1.0 ms`、内存取 `1.0 MB`、FPS 取 `1.0`）。为防止极端毛刺导致单一项爆炸扭曲总分，可对单项得分设置合理上限（例如上限 `1000` 分，并在报告中标注是否触发封顶）。
+   $$R(x,A)=\operatorname{clamp}\!\left(\frac{x}{\max(A,F_0)},0,1\right),\quad D(x,A)=1-R$$
+   $$S_{\text{raw}}=100\left(\frac{D(B,A_B)+\delta}{D(C,A_C)+\delta}\right)^\gamma$$
 
-### 7.2 子项分与综合总分
+   `max(avg_fps, target_fps)` 消除原版平均帧率高于 60 FPS 的红利，也禁止通过故意降速提高稳定比。
+
+2. **`excess_over_floor`（P99 帧时间）**
+   同样读取平均帧率，先扣除由帧率和 60 FPS 目标共同决定的名义帧时地板，再只比较超调抖动量：
+
+   $$t_{\text{nom}}(A)=\min\!\left(\frac{1000}{\max(A,1)},\frac{1000}{F_0}\right)$$
+   $$E(x,A)=\max(0,x-t_{\text{nom}}(A))$$
+   $$S_{\text{raw}}=100\left(\frac{E(B,A_B)+\delta}{E(C,A_C)+\delta}\right)^\gamma$$
+
+3. **`damped_lower`（加载、内存、CPU、净功耗、温升）**
+   对越低越优指标使用平滑底噪与阻尼指数，避免旧版固定 $\epsilon=1$ 抹平低占用区间的差异：
+
+   $$S_{\text{raw}}=100\left(\frac{\max(B,0)+\delta}{\max(C,0)+\delta}\right)^\gamma$$
+
+每个单项再统一钳制到对称区间：
+
+$$S=\operatorname{clamp}(S_{\text{raw}},S_{\min},S_{\max}),\quad [S_{\min},S_{\max}]=[25,400]$$
+
+其中 $25\times400=100^2$，保证未触界和触界后的乘除互易对称性。报告必须区分“触上限”和“触下限”。
+
+### 7.2 默认计分参数
+
+| 平台 | 子项 | 指标 | 模式 | `delta` | `gamma` |
+| --- | --- | --- | --- | ---: | ---: |
+| PC / Android | load | S1 冷启动 TTI | `damped_lower` | 50 | 0.80 |
+| PC / Android | load | S2 读档耗时 | `damped_lower` | 50 | 0.80 |
+| PC / Android | load | S3b 夜间 UI 展开耗时 | `damped_lower` | 50 | 0.80 |
+| PC / Android | smoothness | S3a / S3b 1% Low FPS | `ratio_deficit` | 0.02 | 0.55 |
+| PC / Android | smoothness | S2 / S3a / S3b P99 帧时间 | `excess_over_floor` | 0.5 | 0.55 |
+| PC / Android | efficiency | S2 RAM/PSS 中位数 | `damped_lower` | 32 | 0.70 |
+| PC / Android | efficiency | S3b RAM/PSS 峰值 | `damped_lower` | 32 | 0.70 |
+| PC | efficiency | S3b CPU 平均占用 | `damped_lower` | 0.25 | 0.70 |
+| Android | efficiency | S3b CPU 平均占用 | `damped_lower` | 1.0 | 0.70 |
+| Android | power_thermal | S4 净平均功耗 | `damped_lower` | 100 | 0.85 |
+| Android | power_thermal | S4 电池温升 | `damped_lower` | 1.0 | 0.80 |
+
+`ratio_deficit` 与 `excess_over_floor` 的默认 `pace_metric` 均为 `frame_pacing.avg_fps`，`target_fps` 均为 `60.0`。具体数值以配置文件和聚合产物中的配置 SHA-256 为准。
+
+### 7.3 子项分与综合总分
 
 每个子项的得分为其包含指标得分的几何平均；综合总分为各子项得分的加权几何平均：
 

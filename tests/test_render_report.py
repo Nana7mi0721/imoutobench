@@ -94,6 +94,13 @@ def test_render_report_end_to_end_for_pc_and_android(tmp_path: Path) -> None:
         "## 8. D6 重构版内部微基准"
     )
     assert "`frame_pacing.p99_frame_ms`" in markdown
+    assert "计分引擎：`v2.0`" in markdown
+    assert "阻尼幂律相对分（单项 `[25, 400]` 对称封顶）" in markdown
+    assert "1000 分封顶" not in markdown
+    assert "ratio_deficit" in markdown
+    assert "excess_over_floor" in markdown
+    assert "damped_lower" in markdown
+    assert "触界状态" in markdown
     assert "day1_slot1_advance_to_midnight" in markdown
     assert "合成样本" in markdown
     assert "配置摘要" in markdown
