@@ -213,7 +213,7 @@
     },
     "lwsmf": {
       "orientation": "landscape",
-      "note": "LWSMF Android 版与 imouto_life_monochrome 同为 Godot 16:9 aspect=keep 横屏居中缩放；当前归一化坐标为 20:9 横屏初始候选值，需经真机 adb screencap 核对后定稿。",
+      "note": "Calibrated on OnePlus PJZ110 at 3168x1440 landscape. Clean startup shows a title instruction before the main menu, and the first visible save row is the autosave; prepare dismisses the instruction and selects the second visible row. Android Back opens the return-to-title confirmation, so S3a/S3b close their data overlay with the game's mobile double-tap blank-space cancel gesture.",
       "prepare": {
         "post_checks": [
           "bedroom"
@@ -222,31 +222,20 @@
           {
             "action": "wait_for_reference",
             "checks": [
-              "title",
-              "recovery_dialog"
+              "title"
             ],
-            "timeout_seconds": 15.0,
+            "timeout_seconds": 40.0,
             "poll_interval_seconds": 0.3,
-            "label": "wait for title or recovery dialog"
+            "label": "wait for title instruction"
           },
           {
-            "action": "tap_if_reference_matches",
-            "check": "recovery_dialog",
-            "at": [0.573232, 0.630556],
-            "label": "return interrupted session to title when recovery dialog is visible"
+            "action": "tap",
+            "at": [0.5, 0.5],
+            "label": "dismiss title instruction"
           },
           {
             "action": "sleep",
-            "seconds": 1.8
-          },
-          {
-            "action": "wait_for_reference",
-            "checks": [
-              "title"
-            ],
-            "timeout_seconds": 10.0,
-            "poll_interval_seconds": 0.3,
-            "label": "wait for title after recovery dismissal"
+            "seconds": 2.0
           },
           {
             "action": "tap",
@@ -259,8 +248,8 @@
           },
           {
             "action": "tap",
-            "at": [0.378788, 0.25],
-            "label": "select save data 1"
+            "at": [0.378788, 0.440972],
+            "label": "select stable visible save data 2"
           },
           {
             "action": "sleep",
@@ -280,7 +269,7 @@
       },
       "s3a_loop": {
         "period_seconds": 2.0,
-        "note": "LWSMF executes one data-overlay open and one close every 2s (two input actions total) using KEYCODE_BACK; 20:9 landscape initial candidate coordinates pending on-device adb screencap verification.",
+        "note": "Calibrated on PJZ110 3168x1440: tap the bottom-right data button to open the stats overlay, then close it with the game's mobile double-tap blank-space cancel gesture. KEYCODE_BACK is not used because it opens the return-to-title confirmation.",
         "steps": [
           {
             "action": "tap",
@@ -292,9 +281,18 @@
             "seconds": 0.35
           },
           {
-            "action": "key",
-            "name": "KEYCODE_BACK",
-            "label": "close data overlay"
+            "action": "tap",
+            "at": [0.5, 0.958333],
+            "label": "first blank tap to cancel data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.1
+          },
+          {
+            "action": "tap",
+            "at": [0.5, 0.958333],
+            "label": "second blank tap to cancel data overlay"
           },
           {
             "action": "sleep",
@@ -304,7 +302,7 @@
       },
       "s3b_loop": {
         "period_seconds": 2.0,
-        "note": "LWSMF executes one night data-overlay open and one close every 2s (two input actions total) using KEYCODE_BACK; 20:9 landscape initial candidate coordinates pending on-device adb screencap verification.",
+        "note": "Calibrated on PJZ110 3168x1440 at night: tap the bottom-right data button to open the stats overlay, then close it with the game's mobile double-tap blank-space cancel gesture. KEYCODE_BACK is not used because it opens the return-to-title confirmation.",
         "steps": [
           {
             "action": "tap",
@@ -317,9 +315,18 @@
             "seconds": 0.35
           },
           {
-            "action": "key",
-            "name": "KEYCODE_BACK",
-            "label": "close night data overlay"
+            "action": "tap",
+            "at": [0.5, 0.958333],
+            "label": "first blank tap to cancel night data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.1
+          },
+          {
+            "action": "tap",
+            "at": [0.5, 0.958333],
+            "label": "second blank tap to cancel night data overlay"
           },
           {
             "action": "sleep",

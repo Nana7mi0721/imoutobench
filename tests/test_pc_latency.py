@@ -14,7 +14,7 @@ from fixtures.macros.pc_macro_common import (
     execute_steps as execute_pc_steps,
     load_profiles,
 )
-from scripts.pc.detect_tti import Roi
+from scripts.pc.detect_tti import Roi, _frame_timestamp_ms
 from scripts.pc.latency_capture import (
     D2Detection,
     D2ReferenceSettings,
@@ -68,6 +68,26 @@ class _FakeCapture:
         frame = self._frames[min(self._index, len(self._frames) - 1)]
         self._index += 1
         return frame
+
+
+def test_reference_detector_can_use_variable_rate_container_timestamps() -> None:
+    class _TimestampCapture:
+        def get(self, property_id: int) -> float:
+            assert property_id == cv2.CAP_PROP_POS_MSEC
+            return 275.0
+
+    capture = _TimestampCapture()
+    assert _frame_timestamp_ms(
+        capture,  # type: ignore[arg-type]
+        20,
+        60.0,
+        prefer_container_timestamps=True,
+    ) == pytest.approx(275.0)
+    assert _frame_timestamp_ms(
+        capture,  # type: ignore[arg-type]
+        20,
+        60.0,
+    ) == pytest.approx(333.333, abs=1e-3)
 
 
 def test_pc_profiles_declare_d2_markers_for_every_measured_workload() -> None:

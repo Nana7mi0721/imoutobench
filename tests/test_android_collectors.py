@@ -63,6 +63,7 @@ from scripts.android.run_android_bench import (
     _power_metrics,
     _resolve_idle_power_duration,
     _resolve_d2_settings,
+    _scrcpy_recording_ready,
     build_adb_screenrecord_command,
     build_engine_sequence,
     build_run_schedule,
@@ -786,6 +787,17 @@ def test_d2_event_timestamp_reader_and_recorder_offset(tmp_path: Path) -> None:
     assert recorder.event_offset_for_monotonic_ns(
         100_250_000_000
     ) == pytest.approx(250.0)
+
+
+def test_scrcpy_readiness_requires_log_confirmation_and_nonempty_output(
+    tmp_path: Path,
+) -> None:
+    recording = tmp_path / "recording.mp4"
+    assert _scrcpy_recording_ready(False, recording) is False
+    recording.write_bytes(b"")
+    assert _scrcpy_recording_ready(True, recording) is False
+    recording.write_bytes(b"first encoded bytes")
+    assert _scrcpy_recording_ready(True, recording) is True
 
 
 def test_scrcpy_recording_reports_early_process_exit(

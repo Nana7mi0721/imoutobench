@@ -154,11 +154,16 @@ def _frame_timestamp_ms(
     capture: cv2.VideoCapture,
     frame_index: int,
     fps: float | None,
+    *,
+    prefer_container_timestamps: bool = False,
 ) -> float:
+    position_ms = float(capture.get(cv2.CAP_PROP_POS_MSEC))
+    position_valid = math.isfinite(position_ms) and position_ms >= 0.0
+    if prefer_container_timestamps and position_valid:
+        return position_ms
     if fps is not None:
         return frame_index * 1000.0 / fps
-    position_ms = float(capture.get(cv2.CAP_PROP_POS_MSEC))
-    if math.isfinite(position_ms) and position_ms >= 0.0:
+    if position_valid:
         return position_ms
     raise TtiDetectionError(
         "video does not expose a usable FPS or frame timestamp"
@@ -175,6 +180,7 @@ def detect_stable_reference(
     consecutive_frames: int = 3,
     event_start_ms: float = 0.0,
     skip_mismatched_dimensions: bool = False,
+    prefer_container_timestamps: bool = False,
 ) -> TtiDetectionResult:
     if not math.isfinite(mse_threshold) or mse_threshold < 0.0:
         raise TtiDetectionError("mse_threshold must be a finite number >= 0")
@@ -233,7 +239,12 @@ def detect_stable_reference(
             reference_gray = _crop_gray(reference, roi)
             mse = compute_mse(frame_gray, reference_gray)
             ssim = compute_ssim(frame_gray, reference_gray)
-            timestamp_ms = _frame_timestamp_ms(capture, frame_index, fps)
+            timestamp_ms = _frame_timestamp_ms(
+                capture,
+                frame_index,
+                fps,
+                prefer_container_timestamps=prefer_container_timestamps,
+            )
             matches = (
                 mse <= mse_threshold and ssim >= ssim_threshold
             )

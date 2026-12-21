@@ -105,17 +105,22 @@ def test_android_macro_profiles_cover_both_engines_and_loop_periods() -> None:
                     assert step["duration_ms"] > 0
 
     lwsmf = profiles["lwsmf"]
-    assert "20:9" in lwsmf["note"]
-    assert "adb screencap" in lwsmf["note"]
+    assert "3168x1440" in lwsmf["note"]
+    assert "double-tap" in lwsmf["note"]
     prepare_steps = lwsmf["prepare"]["steps"]
     assert any(
         step["action"] == "wait_for_reference"
-        and "recovery_dialog" in step["checks"]
+        and step["checks"] == ["title"]
         for step in prepare_steps
     )
     assert any(
-        step["action"] == "tap_if_reference_matches"
-        and step.get("check") == "recovery_dialog"
+        step["action"] == "tap"
+        and step.get("at") == pytest.approx([0.5, 0.5])
+        for step in prepare_steps
+    )
+    assert any(
+        step["action"] == "tap"
+        and step.get("at") == pytest.approx([0.378788, 0.440972])
         for step in prepare_steps
     )
     assert [
@@ -347,7 +352,7 @@ def test_android_s3_loops_have_equivalent_action_counts_and_notes() -> None:
         expected_signatures = {
             "hbox_mv": ["tap", "long_press"],
             "imouto_life_monochrome": ["tap", "key"],
-            "lwsmf": ["tap", "key"],
+            "lwsmf": ["tap", "tap", "tap"],
         }
         for engine, expected_signature in expected_signatures.items():
             section = profiles[engine][loop_name]

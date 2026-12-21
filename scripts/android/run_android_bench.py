@@ -348,6 +348,14 @@ def build_scrcpy_command(
     ]
 
 
+def _scrcpy_recording_ready(saw_log_ready: bool, local_path: Path) -> bool:
+    return (
+        saw_log_ready
+        and local_path.is_file()
+        and local_path.stat().st_size > 0
+    )
+
+
 def _resolve_scrcpy_executable(value: str) -> str:
     path = Path(value)
     if path.is_file():
@@ -570,9 +578,7 @@ class ScrcpyScreenRecording(ScreenRecorder):
                 )
             if "recording started" in line.casefold():
                 saw_log_ready = True
-            if saw_log_ready or (
-                self.local_path.is_file() and self.local_path.stat().st_size > 0
-            ):
+            if _scrcpy_recording_ready(saw_log_ready, self.local_path):
                 self.ready_monotonic = time.monotonic()
                 self.stop_monotonic = self.ready_monotonic + self.record_seconds
                 self._stopper = threading.Thread(
@@ -1374,6 +1380,7 @@ def _analyze_d2_video(
             consecutive_frames=d2.consecutive_frames,
             event_start_ms=offset_ms,
             skip_mismatched_dimensions=True,
+            prefer_container_timestamps=True,
         )
     except TtiDetectionError as exc:
         raise CollectionError(f"D2 video analysis failed: {exc}") from exc
@@ -2583,7 +2590,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-root",
         default="raw_data",
-        help="Root directory for raw_data/<run_id> captures.",
+        help="Root directory for run captures; formal batches use raw_data/batches/<batch_id>.",
     )
     parser.add_argument(
         "--cache-state",
