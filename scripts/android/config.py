@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -63,6 +63,12 @@ class AndroidTarget:
     d2_reference_overrides: Mapping[str, ReferenceFrameSettings] = field(
         default_factory=dict
     )
+    load_reference_overrides: Mapping[str, ReferenceFrameSettings] = field(
+        default_factory=dict
+    )
+    workload_overrides: Mapping[str, "AndroidWorkloadOverride"] = field(
+        default_factory=dict
+    )
 
     @property
     def component(self) -> str:
@@ -79,6 +85,17 @@ class AndroidWorkload:
     workload_script: Path | None
     pre_advance_script: Path | None
     d2: D2Settings | None
+
+
+@dataclass(frozen=True)
+class AndroidWorkloadOverride:
+    save_entry: str | None = None
+    prepare_script: Path | None = None
+    prepare_script_set: bool = False
+    workload_script: Path | None = None
+    workload_script_set: bool = False
+    pre_advance_script: Path | None = None
+    pre_advance_script_set: bool = False
 
 
 @dataclass(frozen=True)
@@ -304,6 +321,122 @@ def _load_d2_reference_overrides(
     return overrides
 
 
+def _load_load_reference_overrides(
+    raw: Any,
+    context: str,
+    base_dir: Path,
+) -> dict[str, ReferenceFrameSettings]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise AndroidConfigError(f"{context} must be an object or null")
+    overrides: dict[str, ReferenceFrameSettings] = {}
+    for workload_id, item in raw.items():
+        if workload_id not in ANDROID_WORKLOADS:
+            raise AndroidConfigError(
+                f"{context} has unsupported workload_id {workload_id!r}"
+            )
+        settings = _load_reference_frame(
+            item, f"{context}.{workload_id}", base_dir
+        )
+        if settings is None:
+            raise AndroidConfigError(
+                f"{context}.{workload_id} must be a reference object"
+            )
+        overrides[workload_id] = settings
+    return overrides
+
+
+_WORKLOAD_OVERRIDE_KEYS = frozenset(
+    {
+        "save_entry",
+        "prepare_script",
+        "workload_script",
+        "pre_advance_script",
+    }
+)
+
+
+def _load_workload_overrides(
+    raw: Any,
+    context: str,
+    base_dir: Path,
+) -> dict[str, AndroidWorkloadOverride]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise AndroidConfigError(f"{context} must be an object or null")
+    overrides: dict[str, AndroidWorkloadOverride] = {}
+    for workload_id, item in raw.items():
+        item_context = f"{context}.{workload_id}"
+        if workload_id not in ANDROID_WORKLOADS:
+            raise AndroidConfigError(
+                f"{context} has unsupported workload_id {workload_id!r}"
+            )
+        if not isinstance(item, Mapping):
+            raise AndroidConfigError(f"{item_context} must be an object")
+        unknown_keys = sorted(set(item) - _WORKLOAD_OVERRIDE_KEYS)
+        if unknown_keys:
+            raise AndroidConfigError(
+                f"{item_context} has unsupported key(s): "
+                + ", ".join(unknown_keys)
+            )
+        overrides[workload_id] = AndroidWorkloadOverride(
+            save_entry=(
+                _require_string(item, "save_entry", item_context)
+                if "save_entry" in item
+                else None
+            ),
+            prepare_script=(
+                _resolve_path(
+                    base_dir,
+                    _optional_string(item, "prepare_script", item_context),
+                )
+                if "prepare_script" in item
+                else None
+            ),
+            prepare_script_set="prepare_script" in item,
+            workload_script=(
+                _resolve_path(
+                    base_dir,
+                    _optional_string(item, "workload_script", item_context),
+                )
+                if "workload_script" in item
+                else None
+            ),
+            workload_script_set="workload_script" in item,
+            pre_advance_script=(
+                _resolve_path(
+                    base_dir,
+                    _optional_string(item, "pre_advance_script", item_context),
+                )
+                if "pre_advance_script" in item
+                else None
+            ),
+            pre_advance_script_set="pre_advance_script" in item,
+        )
+    return overrides
+
+
+def resolve_android_workload(
+    target: AndroidTarget,
+    workload: AndroidWorkload,
+) -> AndroidWorkload:
+    override = target.workload_overrides.get(workload.workload_id)
+    if override is None:
+        return workload
+    updates: dict[str, Any] = {}
+    if override.save_entry is not None:
+        updates["save_entry"] = override.save_entry
+    if override.prepare_script_set:
+        updates["prepare_script"] = override.prepare_script
+    if override.workload_script_set:
+        updates["workload_script"] = override.workload_script
+    if override.pre_advance_script_set:
+        updates["pre_advance_script"] = override.pre_advance_script
+    return replace(workload, **updates) if updates else workload
+
+
 def _load_target(base_dir: Path, raw: Any, index: int) -> AndroidTarget:
     context = f"targets[{index}]"
     if not isinstance(raw, Mapping):
@@ -337,6 +470,16 @@ def _load_target(base_dir: Path, raw: Any, index: int) -> AndroidTarget:
         d2_reference_overrides=_load_d2_reference_overrides(
             raw.get("d2_reference_overrides"),
             f"{context}.d2_reference_overrides",
+            base_dir,
+        ),
+        load_reference_overrides=_load_load_reference_overrides(
+            raw.get("load_reference_overrides"),
+            f"{context}.load_reference_overrides",
+            base_dir,
+        ),
+        workload_overrides=_load_workload_overrides(
+            raw.get("workload_overrides"),
+            f"{context}.workload_overrides",
             base_dir,
         ),
     )

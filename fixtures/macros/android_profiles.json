@@ -267,6 +267,60 @@
           }
         ]
       },
+      "s3b_prepare": {
+        "note": "LWSMF's HBOX build has no midnight-save restriction, so S3b loads the late-night save in slot 04 (Day 125 23:40) directly instead of advancing from Slot 1.",
+        "post_checks": [
+          "load_target"
+        ],
+        "steps": [
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title"
+            ],
+            "timeout_seconds": 40.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for title instruction"
+          },
+          {
+            "action": "tap",
+            "at": [0.5, 0.5],
+            "label": "dismiss title instruction"
+          },
+          {
+            "action": "sleep",
+            "seconds": 2.0
+          },
+          {
+            "action": "tap",
+            "at": [0.252525, 0.840278],
+            "label": "title continue"
+          },
+          {
+            "action": "sleep",
+            "seconds": 1.2
+          },
+          {
+            "action": "tap",
+            "at": [0.378788, 0.8125],
+            "label": "select late-night save data 4"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.7
+          },
+          {
+            "action": "tap",
+            "at": [0.426136, 0.642361],
+            "d2_event": "save_load",
+            "label": "confirm load"
+          },
+          {
+            "action": "sleep",
+            "seconds": 4.0
+          }
+        ]
+      },
       "s3a_loop": {
         "period_seconds": 2.0,
         "note": "Calibrated on PJZ110 3168x1440: tap the bottom-right data button to open the stats overlay, then close it with the game's mobile double-tap blank-space cancel gesture. KEYCODE_BACK is not used because it opens the return-to-title confirmation.",

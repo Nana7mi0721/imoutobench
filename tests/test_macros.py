@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
+import fixtures.macros.android_macro_common as android_macro_common
 import fixtures.macros.pc_macro_common as pc_macro_common
 from fixtures.macros.android_macro_common import (
     ACTIVE_VIEWPORT_PATTERN,
@@ -128,6 +129,90 @@ def test_android_macro_profiles_cover_both_engines_and_loop_periods() -> None:
         for step in prepare_steps
         if step.get("d2_event")
     ] == ["save_load"]
+
+
+def test_lwsmf_s3b_prepare_loads_late_night_slot_directly() -> None:
+    profiles = load_macro_profiles()
+    lwsmf = profiles["lwsmf"]
+    assert "s3b_prepare" in lwsmf
+    assert "s3b_prepare" not in profiles["imouto_life_monochrome"]
+    section = lwsmf["s3b_prepare"]
+    assert section["post_checks"] == ["load_target"]
+    steps = section["steps"]
+    assert any(
+        step["action"] == "tap"
+        and step.get("at") == pytest.approx([0.378788, 0.8125])
+        for step in steps
+    )
+    assert any(
+        step["action"] == "tap"
+        and step.get("at") == pytest.approx([0.426136, 0.642361])
+        for step in steps
+    )
+    assert all(step["action"] != "wait_for_user" for step in steps)
+    assert section["note"].strip()
+
+
+def test_android_s3b_direct_load_runs_post_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reference_path = tmp_path / "late_night.png"
+    _reference_image(reference_path, popup=True)
+    screenshot_png = _reference_image(tmp_path / "screenshot.png", popup=False)
+    profile = {
+        "orientation": "landscape",
+        "s3b_prepare": {
+            "post_checks": ["load_target"],
+            "steps": [{"action": "sleep", "seconds": 0.0}],
+        },
+    }
+    monkeypatch.setattr(
+        android_macro_common,
+        "select_engine_profile",
+        lambda engine_id: profile,
+    )
+
+    class FakeClient:
+        @classmethod
+        def from_environment(cls) -> "FakeClient":
+            return cls()
+
+        def display(self, orientation: str) -> LogicalDisplay:
+            return LogicalDisplay(3168, 1440, 1, "landscape")
+
+        def capture_screen_png(self) -> bytes:
+            return screenshot_png
+
+        def shell(self, arguments: Sequence[str]) -> str:
+            return ""
+
+    monkeypatch.setattr(android_macro_common, "AdbMacroClient", FakeClient)
+    monkeypatch.setenv("IMB_ENGINE_ID", "lwsmf")
+    monkeypatch.setenv("IMB_WORKLOAD_ID", "S3b")
+    monkeypatch.delenv("IMB_D2_EVENT_FILE", raising=False)
+    monkeypatch.setenv(
+        "IMB_PREPARE_REFERENCE_CHECKS",
+        json.dumps(
+            {
+                "load_target": {
+                    "reference_image": str(reference_path),
+                    "roi": {"x": 0, "y": 0, "width": 100, "height": 60},
+                    "mse_threshold": 0.0,
+                    "ssim_threshold": 0.99,
+                }
+            }
+        ),
+    )
+
+    monkeypatch.setenv("IMB_S3B_DIRECT_LOAD", "0")
+    android_macro_common.run_named_profile("s3b_prepare")
+
+    monkeypatch.setenv("IMB_S3B_DIRECT_LOAD", "1")
+    with pytest.raises(
+        AndroidMacroError, match="load_target reference validation failed"
+    ):
+        android_macro_common.run_named_profile("s3b_prepare")
 
 
 def test_android_display_parsing_and_normalized_tap() -> None:

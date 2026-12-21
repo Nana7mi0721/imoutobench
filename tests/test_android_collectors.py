@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Sequence
@@ -27,6 +28,7 @@ from scripts.android.config import (
     ReferenceFrameSettings,
     RoiConfig,
     load_android_config,
+    resolve_android_workload,
 )
 from scripts.android.env_probe import (
     EnvironmentProbeError,
@@ -924,6 +926,214 @@ def test_s3b_requires_pre_advance_and_workload_hooks(tmp_path: Path) -> None:
         pre_advance,
         interactive_pause=False,
     )
+
+
+def test_s3b_direct_load_mode_validation(tmp_path: Path) -> None:
+    workload_script = tmp_path / "loop.py"
+    workload_script.write_text("print('loop')\n", encoding="utf-8")
+    prepare = tmp_path / "s3b_prepare.py"
+    prepare.write_text("print('prepare')\n", encoding="utf-8")
+    pre_advance = tmp_path / "advance.py"
+    pre_advance.write_text("print('advance')\n", encoding="utf-8")
+    direct = AndroidWorkload(
+        workload_id="S3b",
+        save_entry="day1_slot2",
+        sample_seconds=60.0,
+        capture_seconds=66.0,
+        prepare_script=prepare,
+        workload_script=workload_script,
+        pre_advance_script=None,
+        d2=None,
+    )
+
+    _ensure_script_for_workload(
+        direct, None, None, None, interactive_pause=False
+    )
+    with pytest.raises(PreflightError, match="prepare_script"):
+        _ensure_script_for_workload(
+            replace(direct, prepare_script=None),
+            None,
+            None,
+            None,
+            interactive_pause=False,
+        )
+    with pytest.raises(PreflightError, match="must not configure a pre-advance"):
+        _ensure_script_for_workload(
+            direct,
+            None,
+            None,
+            pre_advance,
+            interactive_pause=False,
+        )
+    with pytest.raises(PreflightError, match="must not configure a pre-advance"):
+        _ensure_script_for_workload(
+            direct, None, None, None, interactive_pause=True
+        )
+    with pytest.raises(PreflightError, match="save_entry"):
+        _ensure_script_for_workload(
+            replace(direct, save_entry="day1_slot1"),
+            None,
+            None,
+            None,
+            interactive_pause=False,
+        )
+
+
+def test_workload_overrides_are_resolved_per_target(tmp_path: Path) -> None:
+    config_path = tmp_path / "android_targets.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "suite": "ImoutoBench",
+                "spec_version": "1.1",
+                "adb_path": "adb",
+                "battery_sysfs_root": "/sys/class/power_supply/battery",
+                "sampling": {"trim_seconds": 3.0},
+                "targets": [
+                    {
+                        "engine_id": "hbox_mv",
+                        "engine_version": "1",
+                        "package_name": "com.example.hbox",
+                        "main_activity": ".MainActivity",
+                        "surfaceflinger_layer": "layer-hbox",
+                        "wireless_adb_address": "192.0.2.1:5555",
+                    },
+                    {
+                        "engine_id": "lwsmf",
+                        "engine_version": "1",
+                        "package_name": "com.example.lwsmf",
+                        "main_activity": ".MainActivity",
+                        "surfaceflinger_layer": "layer-lwsmf",
+                        "wireless_adb_address": "192.0.2.1:5555",
+                        "load_reference_overrides": {
+                            "S3b": {
+                                "reference_image": "late_night.png",
+                                "roi": {
+                                    "x": 350,
+                                    "y": 0,
+                                    "width": 1800,
+                                    "height": 120,
+                                },
+                                "mse_threshold": 100.0,
+                                "ssim_threshold": 0.98,
+                            }
+                        },
+                        "workload_overrides": {
+                            "S3b": {
+                                "save_entry": "day1_slot2",
+                                "prepare_script": "s3b_prepare.py",
+                                "pre_advance_script": None,
+                            }
+                        },
+                    },
+                    {
+                        "engine_id": "partial",
+                        "engine_version": "1",
+                        "package_name": "com.example.partial",
+                        "main_activity": ".MainActivity",
+                        "surfaceflinger_layer": "layer-partial",
+                        "wireless_adb_address": "192.0.2.1:5555",
+                        "workload_overrides": {
+                            "S3b": {"save_entry": "day1_slot2"}
+                        },
+                    },
+                ],
+                "workloads": [
+                    {
+                        "workload_id": "S3b",
+                        "save_entry": "day1_slot1_advance_to_midnight",
+                        "sample_seconds": 60,
+                        "prepare_script": "prepare.py",
+                        "workload_script": "loop.py",
+                        "pre_advance_script": "advance.py",
+                        "d2": None,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = load_android_config(config_path)
+    base = config.workloads["S3b"]
+
+    lwsmf = config.targets["lwsmf"]
+    assert lwsmf.load_reference_overrides["S3b"].reference_image == (
+        tmp_path / "late_night.png"
+    ).resolve()
+    resolved = resolve_android_workload(lwsmf, base)
+    assert resolved.save_entry == "day1_slot2"
+    assert resolved.prepare_script == (tmp_path / "s3b_prepare.py").resolve()
+    assert resolved.workload_script == (tmp_path / "loop.py").resolve()
+    assert resolved.pre_advance_script is None
+    assert base.pre_advance_script == (tmp_path / "advance.py").resolve()
+
+    other = resolve_android_workload(config.targets["hbox_mv"], base)
+    assert other.save_entry == base.save_entry
+    assert other.prepare_script == base.prepare_script
+    assert other.pre_advance_script == base.pre_advance_script
+    assert other.workload_script == base.workload_script
+
+    partial = resolve_android_workload(config.targets["partial"], base)
+    assert partial.save_entry == "day1_slot2"
+    assert partial.prepare_script == base.prepare_script
+    assert partial.pre_advance_script == base.pre_advance_script
+
+
+def test_script_environment_exposes_load_target_and_direct_s3b_flag(
+    tmp_path: Path,
+) -> None:
+    reference = ReferenceFrameSettings(
+        reference_image=tmp_path / "late_night.png",
+        roi=RoiConfig(x=350, y=0, width=1800, height=120),
+        mse_threshold=100.0,
+        ssim_threshold=0.98,
+    )
+    target = AndroidTarget(
+        engine_id="lwsmf",
+        display_name="LWSMF",
+        engine_version="1",
+        package_name="com.example.lwsmf",
+        main_activity=".MainActivity",
+        surfaceflinger_layer="layer-lwsmf",
+        wireless_adb_address="192.0.2.1:5555",
+        load_reference_overrides={"S3b": reference},
+    )
+    direct = AndroidWorkload(
+        workload_id="S3b",
+        save_entry="day1_slot2",
+        sample_seconds=60.0,
+        capture_seconds=66.0,
+        prepare_script=None,
+        workload_script=None,
+        pre_advance_script=None,
+        d2=None,
+    )
+
+    class _Client:
+        adb_path = "adb"
+        serial = "192.0.2.1:5555"
+
+    environment = android_runner._script_environment(
+        _Client(),  # type: ignore[arg-type]
+        target,
+        direct,
+        tmp_path,
+        tmp_path / "event.json",
+    )
+    checks = json.loads(environment["IMB_PREPARE_REFERENCE_CHECKS"])
+    assert checks["load_target"]["reference_image"] == str(
+        reference.reference_image
+    )
+    assert environment["IMB_S3B_DIRECT_LOAD"] == "1"
+
+    advance_environment = android_runner._script_environment(
+        _Client(),  # type: ignore[arg-type]
+        target,
+        replace(direct, save_entry="day1_slot1_advance_to_midnight"),
+        tmp_path,
+        tmp_path / "event.json",
+    )
+    assert advance_environment["IMB_S3B_DIRECT_LOAD"] == "0"
 
 
 def test_d2_reference_override_is_resolved_per_target_and_workload(

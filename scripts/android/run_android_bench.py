@@ -56,6 +56,7 @@ from scripts.android.config import (  # noqa: E402
     D2Settings,
     RoiConfig,
     load_android_config,
+    resolve_android_workload,
 )
 from scripts.android.env_probe import (  # noqa: E402
     EnvironmentProbeError,
@@ -101,6 +102,8 @@ MB_DIVISOR = 1024 * 1024
 KB_DIVISOR = 1024.0
 REMOTE_CAPTURE_DIR = DEFAULT_REMOTE_CAPTURE_DIR
 SCRIPT_ENV_SERIAL = "IMB_ANDROID_SERIAL"
+S3B_ADVANCE_SAVE_ENTRY = "day1_slot1_advance_to_midnight"
+S3B_DIRECT_LOAD_SAVE_ENTRY = "day1_slot2"
 
 
 class AndroidBenchError(RuntimeError):
@@ -965,6 +968,7 @@ def _script_environment(
         ("bedroom", target.bedroom_reference),
         ("recovery_dialog", target.recovery_dialog_reference),
         ("title", target.d2_reference_overrides.get("S1")),
+        ("load_target", target.load_reference_overrides.get(workload.workload_id)),
     ):
         if settings is None:
             continue
@@ -1000,6 +1004,12 @@ def _script_environment(
             "IMB_CAPTURE_SECONDS": f"{workload.capture_seconds:g}",
             "IMB_TRIM_SECONDS": (
                 f"{(workload.capture_seconds - workload.sample_seconds) / 2.0:g}"
+            ),
+            "IMB_S3B_DIRECT_LOAD": (
+                "1"
+                if workload.workload_id == "S3b"
+                and workload.save_entry == S3B_DIRECT_LOAD_SAVE_ENTRY
+                else "0"
             ),
         }
     )
@@ -1935,17 +1945,42 @@ def _ensure_script_for_workload(
     if workload.workload_id == "S1":
         return
     if workload.workload_id == "S3b":
-        if pre_advance is None and not interactive_pause:
-            raise PreflightError(
-                "S3b requires --pre-advance-script or --interactive-pause so "
-                "Slot 1 can be advanced to midnight before the 60s window"
-            )
-        if workload_script is None:
-            raise PreflightError(
-                "S3b requires a workload_script/--workload-script for the "
-                "night UI interaction loop"
-            )
-        return
+        if workload.save_entry == S3B_ADVANCE_SAVE_ENTRY:
+            if pre_advance is None and not interactive_pause:
+                raise PreflightError(
+                    "S3b requires --pre-advance-script or --interactive-pause "
+                    "so Slot 1 can be advanced to midnight before the 60s "
+                    "window"
+                )
+            if workload_script is None:
+                raise PreflightError(
+                    "S3b requires a workload_script/--workload-script for "
+                    "the night UI interaction loop"
+                )
+            return
+        if workload.save_entry == S3B_DIRECT_LOAD_SAVE_ENTRY:
+            if prepare is None:
+                raise PreflightError(
+                    "direct-load S3b requires prepare_script/--prepare-script "
+                    "to load the configured late-night save"
+                )
+            if pre_advance is not None or interactive_pause:
+                raise PreflightError(
+                    "direct-load S3b must not configure a pre-advance script "
+                    "or --interactive-pause; the late-night save is loaded "
+                    "directly"
+                )
+            if workload_script is None:
+                raise PreflightError(
+                    "S3b requires a workload_script/--workload-script for "
+                    "the night UI interaction loop"
+                )
+            return
+        raise PreflightError(
+            "S3b save_entry must be "
+            f"{S3B_ADVANCE_SAVE_ENTRY!r} or {S3B_DIRECT_LOAD_SAVE_ENTRY!r}, "
+            f"got {workload.save_entry!r}"
+        )
     if prepare is None:
         raise PreflightError(
             f"{workload.workload_id} requires prepare_script/"
@@ -2142,19 +2177,34 @@ def _run_single_round(
                     )
                 time.sleep(config.sampling.trim_seconds)
             elif workload.workload_id == "S3b":
-                if pre_advance_script is not None:
+                if workload.save_entry == S3B_ADVANCE_SAVE_ENTRY:
+                    if pre_advance_script is not None:
+                        run_hook_script(
+                            client,
+                            target,
+                            workload,
+                            pre_advance_script,
+                            run_dir / "pre_advance_script.log",
+                        )
+                        time.sleep(config.sampling.s3b_stability_seconds)
+                    else:
+                        _interactive_pre_advance(
+                            config.sampling.s3b_stability_seconds
+                        )
+                else:
+                    if prepare_script is None:
+                        raise CollectionError(
+                            "direct-load S3b requires a prepare_script to "
+                            "load the configured late-night save"
+                        )
                     run_hook_script(
                         client,
                         target,
                         workload,
-                        pre_advance_script,
-                        run_dir / "pre_advance_script.log",
+                        prepare_script,
+                        run_dir / "prepare_script.log",
                     )
                     time.sleep(config.sampling.s3b_stability_seconds)
-                else:
-                    _interactive_pre_advance(
-                        config.sampling.s3b_stability_seconds
-                    )
                 if (
                     workload.d2 is not None
                     and workload.d2.reference_image is not None
@@ -2246,11 +2296,7 @@ def _run_single_round(
                 run_dir / "battery_samples.csv", formal.battery_samples
             )
 
-        save_entry = (
-            "day1_slot1_advance_to_midnight"
-            if workload.workload_id == "S3b"
-            else workload.save_entry
-        )
+        save_entry = workload.save_entry
         summary = {
             "suite": SUITE_NAME,
             "run_id": run_id,
@@ -2321,6 +2367,7 @@ def _run_single_round(
                 "macro_deviations": macro_deviations,
                 "s3b_pre_advance_isolated": (
                     workload.workload_id == "S3b"
+                    and workload.save_entry == S3B_ADVANCE_SAVE_ENTRY
                 ),
                 "s3b_stability_seconds": (
                     config.sampling.s3b_stability_seconds
@@ -2834,32 +2881,35 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_workload.workload_id, args.rounds, scenario_rounds
         )
         capture_backend = args.capture_backend or config.capture_backend
-        if (
-            base_workload.workload_id == "S3b"
-            and base_workload.save_entry != "day1_slot1_advance_to_midnight"
-        ):
-            raise PreflightError(
-                "S3b save_entry must be day1_slot1_advance_to_midnight"
-            )
-        _ensure_script_for_workload(
-            base_workload,
+        prepare_override = (
             Path(args.prepare_script).resolve()
             if args.prepare_script
-            else None,
+            else None
+        )
+        workload_override = (
             Path(args.workload_script).resolve()
             if args.workload_script
-            else None,
+            else None
+        )
+        pre_advance_override = (
             Path(args.pre_advance_script).resolve()
             if args.pre_advance_script
-            else None,
-            args.interactive_pause,
+            else None
         )
         resolved_workloads: dict[str, AndroidWorkload] = {}
         for engine_id in engine_ids:
             target = config.targets[engine_id]
+            target_workload = resolve_android_workload(target, base_workload)
             resolved_workload = replace(
-                base_workload,
-                d2=_resolve_d2_settings(target, base_workload),
+                target_workload,
+                d2=_resolve_d2_settings(target, target_workload),
+            )
+            _ensure_script_for_workload(
+                resolved_workload,
+                prepare_override,
+                workload_override,
+                pre_advance_override,
+                args.interactive_pause,
             )
             if (
                 resolved_workload.d2 is not None
@@ -2963,21 +3013,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif multi_engine:
             for engine_id in engine_ids:
                 _force_stop_app(client, config.targets[engine_id])
-        prepare_override = (
-            Path(args.prepare_script).resolve()
-            if args.prepare_script
-            else None
-        )
-        workload_override = (
-            Path(args.workload_script).resolve()
-            if args.workload_script
-            else None
-        )
-        pre_advance_override = (
-            Path(args.pre_advance_script).resolve()
-            if args.pre_advance_script
-            else None
-        )
         execution_order = (
             EXECUTION_ORDER_INTERLEAVED if args.interleave else None
         )

@@ -757,6 +757,15 @@ def run_named_profile(
             )
         required_checks.update(names)
     workload_id = os.environ.get("IMB_WORKLOAD_ID", "").strip()
+    s3b_direct_load = (
+        workload_id == "S3b"
+        and os.environ.get("IMB_S3B_DIRECT_LOAD", "").strip() == "1"
+    )
+    runs_post_checks = (
+        not workload_id
+        or workload_id in {"S2", "S3a", "S4"}
+        or s3b_direct_load
+    )
     post_checks = section.get("post_checks", [])
     if not isinstance(post_checks, list) or any(
         not isinstance(item, str) or not item for item in post_checks
@@ -764,7 +773,7 @@ def run_named_profile(
         raise AndroidMacroError(
             f"profile {engine_id!r}/{profile_name} has invalid post_checks"
         )
-    if not workload_id or workload_id in {"S2", "S3a", "S4"}:
+    if runs_post_checks:
         required_checks.update(post_checks)
     missing_checks = sorted(
         name for name in required_checks if name not in reference_checks
@@ -799,7 +808,7 @@ def run_named_profile(
         emit=log_event,
         event_callback=event_callback,
     )
-    if not workload_id or workload_id in {"S2", "S3a", "S4"}:
+    if runs_post_checks:
         run_dir_raw = os.environ.get("IMB_RUN_DIR", "").strip()
         run_dir = Path(run_dir_raw).resolve() if run_dir_raw else None
         for name in post_checks:

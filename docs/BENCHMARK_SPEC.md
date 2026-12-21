@@ -28,7 +28,7 @@
 3. **统一 Day 1 初始存档口径**：
    - 四端均采用 **Day 1 初始进度**，确保复现门槛最低且画面图层与事件负载一致。
    - **PC 原版、PC 重构版、Android 重构版**三端原生兼容，共用同一套 Day 1 `.sav` 存档：**Slot 1（Day 1 正常卧室）**与 **Slot 2（Day 1 深夜）**。
-   - **Android HBOX 版（RPG Maker MV）**使用等价进度的 **Day 1 正常卧室 `.rpgsave`（Slot 1）**；由于 HBOX 版机制限制**无法在深夜直接存档**，Android 组在执行深夜压测（S3b）时，统一由 Slot 1 读档后经不计时的前置步骤推进至 Day 1 深夜、待画面稳定后再开启采样窗口（重构版 Android 端同样可走前置推进或直接读 Slot 2，只要采样窗口起始状态与内存预热口径一致并在 `run_meta.json` 中注明即可；推荐 Android 组双端均从 Slot 1 推进至深夜以保持内存状态完全对称）。
+   - **Android HBOX 版（RPG Maker MV）**使用等价进度的 **Day 1 正常卧室 `.rpgsave`（Slot 1）**；由于 HBOX 版机制限制**无法在深夜直接存档**，Android 组在执行深夜压测（S3b）时，统一由 Slot 1 读档后经不计时的前置步骤推进至 Day 1 深夜、待画面稳定后再开启采样窗口（重构版 Android 端同样可走前置推进或直接读 Slot 2，只要采样窗口起始状态与内存预热口径一致并在 `run_meta.json` 中注明即可；推荐 Android 组双端均从 Slot 1 推进至深夜以保持内存状态完全对称）。该“无法在深夜直接存档”的限制仅属于《妹生活》HBOX MV 版；《妹相随》LWSMF 的 HBOX/Android 版可直接读取深夜存档，S3b 直接读取槽位 04（`day1_slot2`），不做 Slot 1 推进。
 4. **黑盒零侵入**：严禁修改原版 WOLF 或 HBOX MV 的可执行文件、脚本或资源包；所有跨引擎对比指标均通过操作系统/图形层外部探针采集。
 
 ## 2. 独立工作区目录规范
@@ -189,7 +189,7 @@ WOLF_DATA_ROOT=<path/to/Data> cargo test --release -p wolf-game --test m3_perf_b
 | **S1** | 冷启动 + 标题空载 | PC / Android | 无 | 启动阶段 + 30s | 杀进程 → 计时启动至标题首帧稳定（测 TTI）→ 静置 30s（测内存地板、空载 CPU、空载帧稳） |
 | **S2** | Day 1 卧室读档 + 稳态 | PC / Android | **Slot 1**（Day 1 正常卧室） | 读档阶段 + 60s | 标题进读档 → 读取 Slot 1 并计时至卧室首帧稳定 → 静置 60s（测读档延迟、稳态 RAM/PSS、VRAM） |
 | **S3a** | 白天卧室高频交互压测 | PC / Android | **Slot 1**（Day 1 正常卧室） | 60s | 读档进卧室稳定后，按固定脚本每 2 秒循环：打开主菜单 → 切换页签 → 触发日常对话/翻页 → 返回卧室（测常规交互 1% Low FPS、P99 帧时间与峰值内存） |
-| **S3b** | 深夜互动 UI 压测 | PC / Android | PC 组：**Slot 2**（Day 1 深夜）；Android 组：**Slot 1 推进至深夜**（推进阶段不计时） | 60s | 进入 Day 1 深夜画面稳定 3 秒后开启采样，反复触发/操作/关闭夜间互动 UI（测全作最重 UI 合成负载下的展开耗时、1% Low FPS、P99/Max 帧耗时与 GC/解码毛刺） |
+| **S3b** | 深夜互动 UI 压测 | PC / Android | PC 组：**Slot 2**（Day 1 深夜）；Android 组《妹生活》HBOX：**Slot 1 推进至深夜**（推进阶段不计时）；LWSMF Android：直接读 **Slot 2/槽位 04** 深夜存档 | 60s | 进入 Day 1 深夜画面稳定 3 秒后开启采样，反复触发/操作/关闭夜间互动 UI（测全作最重 UI 合成负载下的展开耗时、1% Low FPS、P99/Max 帧耗时与 GC/解码毛刺） |
 | **S4** | 连续巡航续航与温控 | Android | **Slot 1**（Day 1 正常卧室） | 300s（5 分钟） | 无线 ADB 拔线状态，从 Slot 1 进入卧室后持续运行 5 分钟（静置或固定节奏交互），采样电池功耗、温升与后段帧率衰减 |
 
 ### 5.1 S3c 长时切图回落 / 快进高压观测（非计分草案）
@@ -397,7 +397,7 @@ $$\text{ImoutoBench Score} = \exp\left(\frac{\sum_k w_k \ln(\text{SubScore}_k)}{
 4. **Android `gfxinfo` 漏帧**：绝对不要拿 `gfxinfo` 的结果直接对比 Godot 与 HBOX MV，必须使用 SurfaceFlinger 合成层时间戳或 Perfetto。
 5. **USB 供电干扰功耗**：插着数据线读 `current_now` 得到的是充放电净电流而非真实耗电，S4 场景必须纯电池 + 无线 ADB。
 6. **系统 WebView 版本漂移**：Android 端测试跨天进行时，若系统自动更新了 WebView，可能导致 HBOX MV 成绩变化，须锁定并在 `run_meta.json` 记录 WebView 版本号。
-7. **S3b 前置推进隔离**：Android 组由 Slot 1 推进至 Day 1 深夜的过程严禁混入帧率与耗时统计，必须等深夜画面稳定 3 秒后再启动 60s 采样窗口。
+7. **S3b 前置推进隔离**：Android 组《妹生活》HBOX 由 Slot 1 推进至 Day 1 深夜的过程严禁混入帧率与耗时统计，必须等深夜画面稳定 3 秒后再启动 60s 采样窗口；LWSMF Android 直接读深夜存档，无前置推进阶段。
 
 ### 8.2 报告发布必备披露项
 

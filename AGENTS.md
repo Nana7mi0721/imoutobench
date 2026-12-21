@@ -17,7 +17,8 @@
 - **配置驱动**：所有被测路径、进程名、Android 包名、SurfaceFlinger 图层名与算分权重必须从 `configs/` 读取，禁止在脚本内硬编码本机绝对路径。
 - **Day 1 存档与 S3b 隔离**：
   - PC 组共用 Day 1 `.sav`（Slot 1 正常卧室 / Slot 2 深夜）。
-  - Android 组 HBOX 版无法在深夜直接存档，S3b 必须由 Slot 1 推进至 Day 1 深夜、画面稳定 3 秒后再开启 60s 采样窗口，推进阶段严禁计入帧率或延迟统计。
+  - Android 组《妹生活》HBOX MV 版无法在深夜直接存档，S3b 必须由 Slot 1 推进至 Day 1 深夜、画面稳定 3 秒后再开启 60s 采样窗口，推进阶段严禁计入帧率或延迟统计。
+  - 该限制仅属于《妹生活》HBOX MV 版；《妹相随》LWSMF 的 HBOX/Android 版可直接读取深夜存档，S3b 直接读取槽位 04（`day1_slot2`），不做 Slot 1 推进。
 - **代码风格**：Python 3.10+，清晰类型注解，优先标准库 + `psutil` / `numpy` / `opencv-python` / `matplotlib` / `pytest`，注释只写非显而易见的约束与单位换算理由。
 
 ## 验收门禁（每次提交前必跑）
