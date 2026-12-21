@@ -1,7 +1,7 @@
 {
   "suite": "ImoutoBench",
   "spec_version": "1.1",
-  "presentmon_cli_path": "C:/Tools/PresentMon/PresentMon-2.6.1-x64.exe",
+  "presentmon_cli_path": "../tools/presentmon/PresentMon-2.6.1-x64.exe",
   "presentmon_version": "2.6.1",
   "vram_counter_path": null,
   "window": {
@@ -14,17 +14,17 @@
       "engine_id": "wolf_original",
       "display_name": "WOLF RPG Editor original",
       "engine_version": "replace-with-release-version",
-      "executable_path": "C:/Games/ImoutoLife-Original/Game.exe",
+      "executable_path": "../games/wolf_original/Game.exe",
       "process_name": "Game.exe",
-      "package_path": "C:/Games/ImoutoLife-Original/package.zip",
-      "install_dir": "C:/Games/ImoutoLife-Original",
+      "package_path": "../games/wolf_original/package.zip",
+      "install_dir": "../games/wolf_original",
       "launch_args": [],
       "save_excludes": [
         "SaveData"
       ],
       "d2_reference_overrides": {
         "S1": {
-          "reference_image": "../raw_data/pc_references/wolf_title.png",
+          "reference_image": "../raw_data/_references/pc/wolf_title.png",
           "roi": {
             "x": 110,
             "y": 100,
@@ -35,7 +35,7 @@
           "ssim_threshold": 0.98
         },
         "S2": {
-          "reference_image": "../raw_data/pc_references/wolf_bedroom.png",
+          "reference_image": "../raw_data/_references/pc/wolf_bedroom.png",
           "roi": {
             "x": 560,
             "y": 230,
@@ -46,7 +46,7 @@
           "ssim_threshold": 0.98
         },
         "S3a": {
-          "reference_image": "../raw_data/pc_references/wolf_bedroom.png",
+          "reference_image": "../raw_data/_references/pc/wolf_bedroom.png",
           "roi": {
             "x": 560,
             "y": 230,
@@ -57,7 +57,7 @@
           "ssim_threshold": 0.98
         },
         "S3b": {
-          "reference_image": "../raw_data/pc_references/wolf_night_ui.png",
+          "reference_image": "../raw_data/_references/pc/wolf_night_ui.png",
           "roi": {
             "x": 770,
             "y": 250,
@@ -73,15 +73,15 @@
       "engine_id": "imouto_life_monochrome",
       "display_name": "Imouto-Life-Monochrome",
       "engine_version": "replace-with-release-version",
-      "executable_path": "C:/Games/Imouto-Life-Monochrome/Imouto-Life-Monochrome.exe",
+      "executable_path": "../games/imouto_life_monochrome/Imouto-Life-Monochrome.exe",
       "process_name": "Imouto-Life-Monochrome.exe",
-      "package_path": "C:/Games/Imouto-Life-Monochrome/package.zip",
-      "install_dir": "C:/Games/Imouto-Life-Monochrome",
+      "package_path": "../games/imouto_life_monochrome/package.zip",
+      "install_dir": "../games/imouto_life_monochrome",
       "launch_args": [],
       "save_excludes": [],
       "d2_reference_overrides": {
         "S1": {
-          "reference_image": "../raw_data/pc_references/ilm_title.png",
+          "reference_image": "../raw_data/_references/pc/ilm_title.png",
           "roi": {
             "x": 110,
             "y": 100,
@@ -92,7 +92,7 @@
           "ssim_threshold": 0.98
         },
         "S2": {
-          "reference_image": "../raw_data/pc_references/ilm_bedroom.png",
+          "reference_image": "../raw_data/_references/pc/ilm_bedroom.png",
           "roi": {
             "x": 560,
             "y": 230,
@@ -103,7 +103,7 @@
           "ssim_threshold": 0.98
         },
         "S3a": {
-          "reference_image": "../raw_data/pc_references/ilm_bedroom.png",
+          "reference_image": "../raw_data/_references/pc/ilm_bedroom.png",
           "roi": {
             "x": 560,
             "y": 230,
@@ -114,7 +114,7 @@
           "ssim_threshold": 0.98
         },
         "S3b": {
-          "reference_image": "../raw_data/pc_references/ilm_night_ui.png",
+          "reference_image": "../raw_data/_references/pc/ilm_night_ui.png",
           "roi": {
             "x": 770,
             "y": 250,
@@ -130,16 +130,16 @@
       "engine_id": "lwsmf",
       "display_name": "LWSMF (Godot C#)",
       "engine_version": "replace-with-release-version",
-      "executable_path": "C:/Games/LWSMF/Lwsmf.exe",
+      "executable_path": "../games/lwsmf/0.1.2/game/Lwsmf.exe",
       "process_name": "Lwsmf.exe",
-      "package_path": "C:/Games/LWSMF/package.zip",
-      "install_dir": "C:/Games/LWSMF",
+      "package_path": "../games/lwsmf/0.1.2/package.zip",
+      "install_dir": "../games/lwsmf/0.1.2",
       "launch_args": [],
       "env": {},
       "save_excludes": [],
       "d2_reference_overrides": {
         "S1": {
-          "reference_image": "../raw_data/pc_references/lwsmf_title.png",
+          "reference_image": "../raw_data/_references/pc/lwsmf_title.png",
           "roi": {
             "x": 110,
             "y": 100,
@@ -150,7 +150,7 @@
           "ssim_threshold": 0.98
         },
         "S2": {
-          "reference_image": "../raw_data/pc_references/lwsmf_bedroom.png",
+          "reference_image": "../raw_data/_references/pc/lwsmf_bedroom.png",
           "roi": {
             "x": 650,
             "y": 180,
@@ -161,7 +161,7 @@
           "ssim_threshold": 0.98
         },
         "S3a": {
-          "reference_image": "../raw_data/pc_references/lwsmf_bedroom.png",
+          "reference_image": "../raw_data/_references/pc/lwsmf_bedroom.png",
           "roi": {
             "x": 650,
             "y": 180,
@@ -172,7 +172,7 @@
           "ssim_threshold": 0.98
         },
         "S3b": {
-          "reference_image": "../raw_data/pc_references/lwsmf_night_ui.png",
+          "reference_image": "../raw_data/_references/pc/lwsmf_night_ui.png",
           "roi": {
             "x": 770,
             "y": 250,
@@ -188,16 +188,16 @@
       "engine_id": "lwsmf_steam_original",
       "display_name": "LWSMF Steam original",
       "engine_version": "replace-with-steam-build-id",
-      "executable_path": "C:/Games/LWSMF-Steam/Game.exe",
+      "executable_path": "../games/lwsmf_steam_original/Game.exe",
       "process_name": "Game.exe",
       "package_path": null,
-      "install_dir": "C:/Games/LWSMF-Steam",
+      "install_dir": "../games/lwsmf_steam_original",
       "launch_args": [],
       "env": {},
       "save_excludes": ["Save"],
       "d2_reference_overrides": {
         "S1": {
-          "reference_image": "../raw_data/pc_references/lwsmf_steam_title.png",
+          "reference_image": "../raw_data/_references/pc/lwsmf_steam_title.png",
           "roi": {
             "x": 110,
             "y": 100,
@@ -208,7 +208,7 @@
           "ssim_threshold": 0.98
         },
         "S2": {
-          "reference_image": "../raw_data/pc_references/lwsmf_steam_bedroom.png",
+          "reference_image": "../raw_data/_references/pc/lwsmf_steam_bedroom.png",
           "roi": {
             "x": 650,
             "y": 180,
@@ -219,7 +219,7 @@
           "ssim_threshold": 0.98
         },
         "S3a": {
-          "reference_image": "../raw_data/pc_references/lwsmf_steam_bedroom.png",
+          "reference_image": "../raw_data/_references/pc/lwsmf_steam_bedroom.png",
           "roi": {
             "x": 650,
             "y": 180,
@@ -230,7 +230,7 @@
           "ssim_threshold": 0.98
         },
         "S3b": {
-          "reference_image": "../raw_data/pc_references/lwsmf_steam_night_ui.png",
+          "reference_image": "../raw_data/_references/pc/lwsmf_steam_night_ui.png",
           "roi": {
             "x": 770,
             "y": 250,

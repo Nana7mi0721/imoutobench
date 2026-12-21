@@ -121,7 +121,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--profile", default="", help="macro profile key, e.g. S2_prepare"
     )
     parser.add_argument(
-        "--out-dir", default="raw_data/pc_references"
+        "--out-dir", default="raw_data/_references/pc"
     )
     parser.add_argument(
         "--prefix", default="", help="output file prefix"

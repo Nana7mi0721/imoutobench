@@ -2093,7 +2093,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-root",
         default="raw_data",
-        help="Root directory for raw_data/<run_id> captures.",
+        help="Root directory for run captures; formal batches use raw_data/batches/<batch_id>.",
     )
     parser.add_argument(
         "--cache-state",

@@ -4,7 +4,7 @@
 
 [![ci](https://github.com/Nana7mi0721/imoutobench/actions/workflows/ci.yml/badge.svg)](https://github.com/Nana7mi0721/imoutobench/actions/workflows/ci.yml)
 
-> 原始采样 `raw_data/`、生成的测试报告 `reports/`、内部工单/交接文档、本地目标配置
+> 原始采样 `raw_data/`、生成的测试报告 `reports/`、内部工单/交接文档 `docs/local/`、本地目标配置
 > `configs/pc_targets.json` / `configs/android_targets.json`、存档、参考帧、录屏与游戏本体
 > 均被 `.gitignore` 排除，不会随仓库发布。
 
@@ -39,7 +39,7 @@
 ```powershell
 python -m pip install -r requirements.txt
 pytest -q
-python scripts/report/render_report.py --input tests/fixtures/sample_raw_data --out reports/smoke_report
+python scripts/report/render_report.py --input tests/fixtures/sample_raw_data --out reports/_retired/smoke_report
 ```
 
 也可以单独校验原始数据目录：
@@ -51,7 +51,7 @@ python scripts/report/schema.py tests/fixtures/sample_raw_data
 或生成聚合结果：
 
 ```powershell
-python scripts/report/aggregate.py --input tests/fixtures/sample_raw_data --output reports/aggregated.json
+python scripts/report/aggregate.py --input tests/fixtures/sample_raw_data --output reports/_retired/aggregated.json
 ```
 
 ## PC 采集
@@ -83,7 +83,10 @@ python scripts/pc/run_pc_bench.py `
   --scenario-rounds S2=5
 ```
 
-采集器会写入 `raw_data/<run_id>/presentmon.csv`、`process_samples.csv`、`run_meta.json` 和 `summary_metrics.json`。配置 `vram_counter_path` 后额外通过 `typeperf` 采集 GPU Dedicated Usage；未配置时 VRAM 明确写为 `null`。
+正式采集使用 `--output-root raw_data/batches/<batch_id>`，采集器会写入
+`raw_data/batches/<batch_id>/<run_id>/presentmon.csv`、`process_samples.csv`、
+`run_meta.json` 和 `summary_metrics.json`。配置 `vram_counter_path` 后额外通过
+`typeperf` 采集 GPU Dedicated Usage；未配置时 VRAM 明确写为 `null`。
 
 `S2/S3a/S3b` 必须提供读档准备脚本，`S3a/S3b` 还必须提供贯穿正式窗口的回放脚本。`fixtures/macros/pc_prepare.py`、`pc_s3a_loop.py` 与 `pc_s3b_loop.py` 会在每次按键前验证目标 PID、`1024x576` 客户区和前台窗口。仓库内候选序列默认标记 `verified: false` 并拒绝盲跑；先在有画面监督的环境完成校准，再通过 `IMB_PC_MACRO_PROFILE` 指向本地校准 JSON，或仅在监督校准时设置 `IMB_PC_ALLOW_UNVERIFIED=1`。准备阶段结束后先等待 3 秒，再启动 PresentMon 的正式 66 秒采集窗口（裁掉首尾各 3 秒）。
 
@@ -115,7 +118,7 @@ sysfs 优先，默认测 10 秒；若 sysfs 因权限不足不可读，则自动
 离线复算已落盘的 SurfaceFlinger 环形缓冲区快照：
 
 ```powershell
-python scripts/android/sf_latency_parser.py --input raw_data/<run_id>/sf_latency/snapshot_*.txt --diagnostics
+python scripts/android/sf_latency_parser.py --input raw_data/batches/<batch_id>/<run_id>/sf_latency/snapshot_*.txt --diagnostics
 ```
 
 无线 ADB 下执行 S1 单轮冒烟：
@@ -151,10 +154,11 @@ D2 的 `save_load` 与 `night_ui_open` 以宏在实际输入动作前写出的�
 
 ```powershell
 $env:WOLF_DATA_ROOT = '<path-to-work/Data>'
-cargo test --release -p wolf-game --test m3_perf_baseline -- --nocapture *> raw_data\rust_m3_perf_baseline.log
-python scripts/report/parse_rust_baseline.py --input raw_data\rust_m3_perf_baseline.log --output raw_data\rust_m3_perf_baseline.json
-python scripts/report/render_report.py --input raw_data --out reports `
-  --rust-baseline-log raw_data\rust_m3_perf_baseline.log
+cargo test --release -p wolf-game --test m3_perf_baseline -- --nocapture *> raw_data\_retired\rust_m3_perf_baseline.log
+python scripts/report/parse_rust_baseline.py --input raw_data\_retired\rust_m3_perf_baseline.log --output raw_data\_retired\rust_m3_perf_baseline.json
+python scripts/report/render_report.py --input raw_data\batches `
+  --out reports\_retired\d6_report `
+  --rust-baseline-log raw_data\_retired\rust_m3_perf_baseline.log
 ```
 
 D6 仅作为重构版内部附表，不进入跨引擎综合分。若追加轮次后离散计数或环境残差仍触发抖动门限，使用 `--jitter-note` 在报告第 5 节原样记录原因。
@@ -164,24 +168,30 @@ D6 仅作为重构版内部附表，不进入跨引擎综合分。若追加轮�
 每个单轮采样目录必须同时包含：
 
 ```text
-raw_data/<run_id>/
+raw_data/batches/<batch_id>/<run_id>/
 ├── run_meta.json
 └── summary_metrics.json
 ```
 
 `raw_data/`、`reports/`、`fixtures/saves/`、录屏、原始 PresentMon CSV 与本机目标配置均被 `.gitignore` 排除。示例配置不含真实机器路径或设备标识；运行时复制为 `configs/pc_targets.json` 或 `configs/android_targets.json` 后再填写。
 
+`raw_data/_references/` 保存 D2 视觉校准参考图，`raw_data/_retired/` 隔离失效、
+回归或未纳入正式聚合的历史样本；`reports/<batch_id>/` 与
+`raw_data/batches/<batch_id>/` 使用同一批次名。
+
 ## 目录
 
 ```text
-configs/             配置模板与评分权重
-docs/                权威规范
+configs/             配置模板、评分权重与本地私有配置
+docs/                权威规范、阶段性计划与本地私有文档
 fixtures/macros/     PC / Android 固定交互回放宏与校准配置
-fixtures/saves/      本地 Day 1 存档（不入库）
-raw_data/            原始采样（不入库）
-reports/             生成的报告与图表（不入库）
-scripts/report/      Schema、聚合和报告渲染
-scripts/pc/          PC 采集器（M2）
-scripts/android/     Android 采集器（M3）
+fixtures/saves/      本地跨版本存档母本（不入库）
+games/               被测游戏与隔离运行目录（不入库）
+tools/               本机采集工具（不入库）
+raw_data/batches/    正式原始采样批次（不入库）
+raw_data/_references D2 视觉校准参考图（不入库）
+raw_data/_retired/   失效、回归与旧口径样本（不入库）
+reports/<batch_id>/  按批次归档的聚合、报告与图表（不入库）
+scripts/             采集、校验、聚合和报告实现
 tests/               离线单元与端到端测试
 ```

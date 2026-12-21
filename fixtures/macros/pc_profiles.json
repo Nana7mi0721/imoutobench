@@ -150,13 +150,13 @@
       "S2_prepare": {
         "verified": true,
         "steps": [
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
           {"action": "click", "at": [0.5, 0.5], "label": "advance title instruction"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
           {"action": "click", "at": [0.10, 0.85], "label": "open continue menu"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
           {"action": "click", "at": [0.34, 0.65], "label": "select stable day1 save slot 3"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_save_load_confirm.png", "roi": {"x": 260, "y": 150, "width": 500, "height": 180}, "timeout_seconds": 10.0, "poll_interval_seconds": 0.1, "label": "wait for save load confirmation"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_save_load_confirm.png", "roi": {"x": 260, "y": 150, "width": 500, "height": 180}, "timeout_seconds": 10.0, "poll_interval_seconds": 0.1, "label": "wait for save load confirmation"},
           {"action": "click", "at": [0.425, 0.627], "d2_event": "save_load", "label": "confirm load stable day1 save slot 3"},
           {"action": "sleep", "seconds": 4.0}
         ]
@@ -164,13 +164,13 @@
       "S3a_prepare": {
         "verified": true,
         "steps": [
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
           {"action": "click", "at": [0.5, 0.5], "label": "advance title instruction"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
           {"action": "click", "at": [0.10, 0.85], "label": "open continue menu"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
           {"action": "click", "at": [0.34, 0.65], "label": "select stable day1 save slot 3"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_save_load_confirm.png", "roi": {"x": 260, "y": 150, "width": 500, "height": 180}, "timeout_seconds": 10.0, "poll_interval_seconds": 0.1, "label": "wait for save load confirmation"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_save_load_confirm.png", "roi": {"x": 260, "y": 150, "width": 500, "height": 180}, "timeout_seconds": 10.0, "poll_interval_seconds": 0.1, "label": "wait for save load confirmation"},
           {"action": "click", "at": [0.425, 0.627], "d2_event": "save_load", "label": "confirm load stable day1 save slot 3"},
           {"action": "sleep", "seconds": 4.0}
         ]
@@ -178,13 +178,13 @@
       "S3b_prepare": {
         "verified": true,
         "steps": [
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
           {"action": "click", "at": [0.5, 0.5], "label": "advance title instruction"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
           {"action": "click", "at": [0.10, 0.85], "label": "open continue menu"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
           {"action": "click", "at": [0.34, 0.82], "label": "select stable late-night save slot 4"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_save_load_confirm_slot4.png", "roi": {"x": 260, "y": 150, "width": 500, "height": 180}, "timeout_seconds": 10.0, "poll_interval_seconds": 0.1, "label": "wait for save load confirmation"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_save_load_confirm_slot4.png", "roi": {"x": 260, "y": 150, "width": 500, "height": 180}, "timeout_seconds": 10.0, "poll_interval_seconds": 0.1, "label": "wait for save load confirmation"},
           {"action": "click", "at": [0.425, 0.627], "label": "confirm load stable late-night save slot 4"},
           {"action": "sleep", "seconds": 4.0},
           {"action": "click", "at": [0.107421875, 0.555555556], "label": "click sleeping sister"},
@@ -226,14 +226,14 @@
       "S2_prepare": {
         "verified": true,
         "steps": [
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_steam_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_steam_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
           {"action": "click", "at": [0.5, 0.5], "label": "advance title instruction"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_steam_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_steam_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
           {"action": "sleep", "seconds": 5.0},
           {"action": "click", "at": [0.5, 0.5], "label": "wake title pointer"},
           {"action": "sleep", "seconds": 0.5},
           {"action": "click", "at": [0.03, 0.80], "label": "open continue menu"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_steam_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_steam_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
           {"action": "click", "at": [0.34, 0.444444444], "d2_event": "save_load", "label": "select and load stable day1 save slot 2"},
           {"action": "sleep", "seconds": 4.0}
         ]
@@ -241,14 +241,14 @@
       "S3a_prepare": {
         "verified": true,
         "steps": [
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_steam_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_steam_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
           {"action": "click", "at": [0.5, 0.5], "label": "advance title instruction"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_steam_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_steam_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
           {"action": "sleep", "seconds": 5.0},
           {"action": "click", "at": [0.5, 0.5], "label": "wake title pointer"},
           {"action": "sleep", "seconds": 0.5},
           {"action": "click", "at": [0.03, 0.80], "label": "open continue menu"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_steam_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_steam_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
           {"action": "click", "at": [0.34, 0.444444444], "d2_event": "save_load", "label": "select and load stable day1 save slot 2"},
           {"action": "sleep", "seconds": 4.0}
         ]
@@ -256,14 +256,14 @@
       "S3b_prepare": {
         "verified": true,
         "steps": [
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_steam_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_steam_title.png", "timeout_seconds": 40.0, "poll_interval_seconds": 0.1, "label": "wait for title instruction"},
           {"action": "click", "at": [0.5, 0.5], "label": "advance title instruction"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_steam_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_steam_main_title.png", "roi": {"x": 30, "y": 60, "width": 600, "height": 300}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for main title"},
           {"action": "sleep", "seconds": 5.0},
           {"action": "click", "at": [0.5, 0.5], "label": "wake title pointer"},
           {"action": "sleep", "seconds": 0.5},
           {"action": "click", "at": [0.03, 0.80], "label": "open continue menu"},
-          {"action": "wait_for_reference", "reference": "raw_data/pc_references/lwsmf_steam_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
+          {"action": "wait_for_reference", "reference": "raw_data/_references/pc/lwsmf_steam_save_menu.png", "roi": {"x": 300, "y": 10, "width": 420, "height": 70}, "timeout_seconds": 20.0, "poll_interval_seconds": 0.1, "label": "wait for save menu"},
           {"action": "click", "at": [0.34, 0.65], "label": "select and load stable late-night save slot 3"},
           {"action": "sleep", "seconds": 4.0},
           {"action": "click", "at": [0.107421875, 0.555555556], "label": "click sleeping sister"},

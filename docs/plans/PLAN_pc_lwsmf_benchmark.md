@@ -5,13 +5,13 @@
 **已完成。** 2026-12-21 使用提升后的 PresentMon 2.6.1 采集了独立 v2.1
 交错数据集，手机侧全程保持暂停：
 
-- 正式数据：`raw_data/p4_lwsmf_steam_pc_v21_interleaved_20261221`
+- 正式数据：`raw_data/batches/2026-12-21_pc_lwsmf_steam_v21_interleaved`
 - 完成运行：32 个，其中 S1 10、S2 10、S3a 6、S3b 6；每个引擎与剧本组合
   都来自同一批次，运行元数据记录 `execution_order = interleaved_abba`。
 - 统一 Schema 校验：32/32 通过，无缺失 `run_meta.json` 或
   `summary_metrics.json`。
-- 聚合结果：`reports/p4_lwsmf_steam_pc_v21_scores.json`
-- 正式报告：`reports/p4_lwsmf_steam_pc_v21_report/ImoutoBench_v1_report.md`
+- 聚合结果：`reports/2026-12-21_pc_lwsmf_steam_v21_interleaved/p4_lwsmf_steam_pc_v21_scores.json`
+- 正式报告：`reports/2026-12-21_pc_lwsmf_steam_v21_interleaved/report/ImoutoBench_v1_report.md`
 - 计分版本：`scoring_version = 2.1`；候选版综合分 **93.50**，基准按定义
   为 **100**，无单项触界。
 
@@ -22,7 +22,7 @@
 | 角色 | `engine_id` | 版本标识 | 隔离安装 |
 | --- | --- | --- | --- |
 | 基准 | `lwsmf_steam_original` | Steam AppID `2429860`, BuildID `15322445` | `games/lwsmf_steam_original` |
-| 候选 | `lwsmf` | `0.1.2+45ed61a` | `games/lwsmf_candidate_0.1.2` |
+| 候选 | `lwsmf` | `0.1.2+45ed61a` | `games/lwsmf/0.1.2` |
 
 原始 Steam 安装只作为只读来源，不修改其可执行文件、资源或存档。候选端使用
 独立 `APPDATA`，不使用会按进程号创建目录的 `LWsmf_SAVE_DIR` 测试隔离变量。
@@ -53,7 +53,7 @@ Day 1 与深夜源存档哈希保持未修改。
 - D2 标记：S2/S3a 只在真正触发读档的输入前记录 `save_load`；S3b 只在触发夜间
   UI 的输入前记录 `night_ui_open`。
 
-受版权保护的参考帧位于 gitignored `raw_data/pc_references/`。采集前必须确认
+受版权保护的参考帧位于 gitignored `raw_data/_references/pc/`。采集前必须确认
 以下文件仍存在并由人工检查过：
 
 - `lwsmf_title.png`
@@ -81,7 +81,7 @@ Day 1 与深夜源存档哈希保持未修改。
 本轮实际使用双引擎交错调度：
 
 ```powershell
-$out = "raw_data/p4_lwsmf_steam_pc_v21_interleaved_20261221"
+$out = "raw_data/batches/2026-12-21_pc_lwsmf_steam_v21_interleaved"
 
 foreach ($phase in @(
     @{ Workload = "S1";  Rounds = 5 },
@@ -102,7 +102,7 @@ foreach ($phase in @(
 
 每轮按 A/B/B/A 交替顺序执行，避免某引擎固定占据前位或后位。S3b 曾因候选版
 确认框显示“存档槽 4”而失败；已增加专用参考帧
-`raw_data/pc_references/lwsmf_save_load_confirm_slot4.png`，并通过逐步校准确认
+`raw_data/_references/pc/lwsmf_save_load_confirm_slot4.png`，并通过逐步校准确认
 `night_ui_open` 的触发输入是选择“恶作剧”的 `ENTER`。失败尝试全部隔离到
 `reports/_task_state_20261220/`，没有混入最终 32 个运行。
 
@@ -146,14 +146,14 @@ frame。候选 S1 的多次长停顿是实际 PresentMon 非丢弃帧数据，�
 
 ```powershell
 python scripts/report/aggregate.py `
-  --input raw_data/p4_lwsmf_steam_pc_v21_interleaved_20261221 `
+  --input raw_data/batches/2026-12-21_pc_lwsmf_steam_v21_interleaved `
   --weights configs/scoring_weights_lwsmf.json `
-  --output reports/p4_lwsmf_steam_pc_v21_scores.json
+  --output reports/2026-12-21_pc_lwsmf_steam_v21_interleaved/p4_lwsmf_steam_pc_v21_scores.json
 
 python scripts/report/render_report.py `
-  --input raw_data/p4_lwsmf_steam_pc_v21_interleaved_20261221 `
+  --input raw_data/batches/2026-12-21_pc_lwsmf_steam_v21_interleaved `
   --weights configs/scoring_weights_lwsmf.json `
-  --out reports/p4_lwsmf_steam_pc_v21_report `
+  --out reports/2026-12-21_pc_lwsmf_steam_v21_interleaved/report `
   --title "LWSMF 0.1.2+45ed61a vs Steam 原版 15322445 PC v2.1 基准报告"
 ```
 

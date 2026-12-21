@@ -9,7 +9,7 @@
    - PresentMon CLI 缺失或无管理员权限、ADB 未连接/断连、找不到 SurfaceFlinger 目标图层、或电池 sysfs 节点不可读时，必须明确打印诊断错误并以非零退出码终止。
    - 严禁在真实采集脚本中回退到随机值、固定占位值或 mock 数据。
 3. **禁止错误帧率口径**：Android 端跨引擎帧率采集严禁单独依赖 `dumpsys gfxinfo <pkg> framestats`（会漏抓 RPG Maker MV WebView 合成层掉帧），必须走 Perfetto 或 `dumpsys SurfaceFlinger --latency "<layer>"`。
-4. **Schema 强约束**：所有采集脚本写入 `raw_data/<run_id>/` 的 `run_meta.json` 与 `summary_metrics.json` 必须通过统一校验器，字段名与 `docs/BENCHMARK_SPEC.md` §6 完全一致。
+4. **Schema 强约束**：所有正式采集脚本写入 `raw_data/batches/<batch_id>/<run_id>/` 的 `run_meta.json` 与 `summary_metrics.json` 必须通过统一校验器，字段名与 `docs/BENCHMARK_SPEC.md` §6 完全一致。
 5. **版权与大文件隔离**：`.gitignore` 必须排除受版权保护的游戏本体、`fixtures/saves/`、`raw_data/` 下的录屏与原始 PresentMon CSV，严禁将任何私密路径或受版权保护资产提交到 Git。
 
 ## 核心架构约定

@@ -21,7 +21,9 @@ def test_resolve_target_reads_executable_and_launch_args_from_config() -> None:
     executable, launch_args, env = resolve_target(
         "wolf_original", EXAMPLE_CONFIG
     )
-    assert executable == Path("C:/Games/ImoutoLife-Original/Game.exe").resolve()
+    assert executable == (
+        EXAMPLE_CONFIG.parent / "../games/wolf_original/Game.exe"
+    ).resolve()
     assert launch_args == ()
     assert env == {}
 
@@ -31,7 +33,9 @@ def test_resolve_target_reads_executable_and_launch_args_from_config() -> None:
     assert executable.name == "Imouto-Life-Monochrome.exe"
 
     executable, launch_args, env = resolve_target("lwsmf", EXAMPLE_CONFIG)
-    assert executable == Path("C:/Games/LWSMF/Lwsmf.exe").resolve()
+    assert executable == (
+        EXAMPLE_CONFIG.parent / "../games/lwsmf/0.1.2/game/Lwsmf.exe"
+    ).resolve()
     assert launch_args == ()
     assert env == {}
 

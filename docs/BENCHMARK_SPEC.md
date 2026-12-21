@@ -39,15 +39,22 @@
 ImoutoBench/
 ├── README.md                  # ImoutoBench 工作区快速上手说明
 ├── AGENTS.md                  # 本地编码 Agent 执行红线与验收约束
-├── docs/
-│   └── BENCHMARK_SPEC.md      # 本测试规范文档
 ├── configs/
 │   ├── pc_targets.json        # PC 组被测可执行文件路径、进程名与窗口参数
 │   ├── android_targets.json   # Android 组包名、主 Activity、SurfaceFlinger 图层名
-│   └── scoring_weights.json   # 跑分归一化与权重配置
+│   ├── scoring_weights.json   # 跑分归一化与权重配置
+│   └── local/                 # 本机校准配置与迁移备份（不入库）
+├── docs/
+│   ├── BENCHMARK_SPEC.md      # 本测试规范文档
+│   ├── plans/                 # 已冻结的阶段测试计划
+│   └── local/                 # 工单、交接与私有草稿（不入库）
 ├── fixtures/
-│   ├── saves/                 # Day 1 标准测试档（共用 .sav Slot1/Slot2 + HBOX .rpgsave Slot1，本地存放不入库）
-│   └── macros/                # 固定节奏输入回放脚本（AHK / adb input 序列）
+│   ├── macros/                # 固定节奏输入回放脚本（AHK / adb input 序列）
+│   └── saves/                 # 按游戏线归档的存档母本（不入库）
+│       ├── imouto_life/
+│       └── lwsmf/
+├── games/                     # 被测游戏与隔离运行目录（不入库）
+├── tools/                     # PresentMon、scrcpy 等本机采集工具（不入库）
 ├── scripts/
 │   ├── pc/
 │   │   ├── run_pc_bench.py    # PC 端主控：拉起进程、调用 PresentMon + psutil 采样
@@ -58,11 +65,16 @@ ImoutoBench/
 │   └── report/
 │       ├── aggregate.py       # 原始 CSV/JSON 清洗、中位数/IQR 统计与跑分计算
 │       └── render_report.py   # 输出 Markdown 报告与对比图表
-├── raw_data/                  # 每次测试的原始落盘数据（按 <timestamp>_<platform>_<engine> 归档）
-└── reports/                   # 最终生成的对比报告与可视化图表
+├── raw_data/                  # 本机原始数据（不入库）
+│   ├── batches/<batch_id>/    # 正式批次；每个单轮目录含 run_meta 与 summary_metrics
+│   ├── _references/           # D2 视觉校准参考图
+│   └── _retired/              # 失效、回归、校准与旧口径样本
+└── reports/<batch_id>/        # 与正式 raw_data 批次同名的聚合、Markdown 与图表
 ```
 
-> **版本控制边界**：`.gitignore` 必须排除受版权保护的游戏本体、`fixtures/saves/`、`raw_data/` 下的大体积视频与完整 PresentMon CSV，仅将规范、脚本、配置模板与汇总报告纳入 Git 管理。
+> **版本控制边界**：`.gitignore` 必须排除受版权保护的游戏本体、`fixtures/saves/`、
+> `raw_data/`、`reports/`、录屏与完整 PresentMon CSV，仅将规范、脚本、配置模板与
+> 可公开的阶段性计划纳入 Git 管理。
 
 ## 3. 测试环境与噪声控制
 
@@ -194,7 +206,8 @@ S3c 是预留给后续版本的**非计分观测场景**，不进入 `configs/sc
 
 ## 6. 原始数据与汇总 Schema 规范
 
-所有采集脚本在 `raw_data/<run_id>/` 下必须输出统一格式的元数据与汇总 JSON，确保 `aggregate.py` 与 `render_report.py` 可以跨引擎自动对齐。
+所有采集脚本在 `raw_data/batches/<batch_id>/<run_id>/` 下必须输出统一格式的
+元数据与汇总 JSON，确保 `aggregate.py` 与 `render_report.py` 可以跨引擎自动对齐。
 
 ### 6.1 `run_meta.json`（单次运行元数据）
 

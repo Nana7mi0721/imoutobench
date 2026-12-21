@@ -858,7 +858,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--raw-dir",
         dest="input",
         default="raw_data",
-        help="Directory containing raw_data/<run_id> captures.",
+        help="Directory containing run captures, a batch directory, or raw_data.",
     )
     parser.add_argument(
         "--weights",

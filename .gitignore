@@ -13,12 +13,12 @@ venv/
 /configs/pc_targets.json
 /configs/android_targets.json
 /configs/*.local.json
+/configs/local/
 
-# Copyrighted game data, saves, executables, and runtime assets.
-/fixtures/saves/
+# Copyrighted game binaries, saves, and third-party capture tools.
 /games/
-/game/
-/builds/
+/tools/
+/fixtures/saves/
 *.exe
 *.dll
 *.pck
@@ -27,21 +27,13 @@ venv/
 *.rpgsave
 *.zip
 
-# Large or machine-specific source captures.
+# Local captures, reports, and private planning/handoff notes stay unpublished.
 /raw_data/
+/reports/
+/docs/local/
 *.mp4
 *.mkv
 *.mov
 *.presentmon.csv
 PresentMon*.csv
 !/tests/fixtures/presentmon_*.csv
-
-# Generated reports, charts and aggregated results stay local (not published).
-/reports/
-
-# Internal planning / handoff / work-order documents stay local (not published).
-/docs/agent_workorder_*.md
-/docs/HANDOFF_*.md
-/docs/CLOUD_HANDOFF.md
-/imoutolife/
-/livingwithsister/
