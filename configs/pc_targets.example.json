@@ -152,10 +152,10 @@
         "S2": {
           "reference_image": "../raw_data/pc_references/lwsmf_bedroom.png",
           "roi": {
-            "x": 560,
-            "y": 230,
-            "width": 340,
-            "height": 240
+            "x": 650,
+            "y": 180,
+            "width": 300,
+            "height": 300
           },
           "mse_threshold": 100.0,
           "ssim_threshold": 0.98
@@ -163,16 +163,74 @@
         "S3a": {
           "reference_image": "../raw_data/pc_references/lwsmf_bedroom.png",
           "roi": {
-            "x": 560,
-            "y": 230,
-            "width": 340,
-            "height": 240
+            "x": 650,
+            "y": 180,
+            "width": 300,
+            "height": 300
           },
           "mse_threshold": 100.0,
           "ssim_threshold": 0.98
         },
         "S3b": {
           "reference_image": "../raw_data/pc_references/lwsmf_night_ui.png",
+          "roi": {
+            "x": 770,
+            "y": 250,
+            "width": 160,
+            "height": 120
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        }
+      }
+    },
+    {
+      "engine_id": "lwsmf_steam_original",
+      "display_name": "LWSMF Steam original",
+      "engine_version": "replace-with-steam-build-id",
+      "executable_path": "C:/Games/LWSMF-Steam/Game.exe",
+      "process_name": "Game.exe",
+      "package_path": null,
+      "install_dir": "C:/Games/LWSMF-Steam",
+      "launch_args": [],
+      "env": {},
+      "save_excludes": ["Save"],
+      "d2_reference_overrides": {
+        "S1": {
+          "reference_image": "../raw_data/pc_references/lwsmf_steam_title.png",
+          "roi": {
+            "x": 110,
+            "y": 100,
+            "width": 240,
+            "height": 190
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S2": {
+          "reference_image": "../raw_data/pc_references/lwsmf_steam_bedroom.png",
+          "roi": {
+            "x": 650,
+            "y": 180,
+            "width": 300,
+            "height": 300
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S3a": {
+          "reference_image": "../raw_data/pc_references/lwsmf_steam_bedroom.png",
+          "roi": {
+            "x": 650,
+            "y": 180,
+            "width": 300,
+            "height": 300
+          },
+          "mse_threshold": 100.0,
+          "ssim_threshold": 0.98
+        },
+        "S3b": {
+          "reference_image": "../raw_data/pc_references/lwsmf_steam_night_ui.png",
           "roi": {
             "x": 770,
             "y": 250,

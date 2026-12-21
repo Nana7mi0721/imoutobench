@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
@@ -47,6 +47,7 @@ from scripts.android.battery_probe import (  # noqa: E402
     read_raw_battery_sample,
 )
 from scripts.android.config import (  # noqa: E402
+    ANDROID_WORKLOADS,
     AndroidBenchConfig,
     AndroidConfigError,
     AndroidTarget,
@@ -94,6 +95,8 @@ from scripts.report.schema import (  # noqa: E402
 
 PLATFORM_GROUP = "android"
 CACHE_STATES = frozenset({"cold", "warm"})
+EXECUTION_ORDER_INTERLEAVED = "interleaved_abba"
+DEFAULT_COOLDOWN_SECONDS = 5.0
 MB_DIVISOR = 1024 * 1024
 KB_DIVISOR = 1024.0
 REMOTE_CAPTURE_DIR = DEFAULT_REMOTE_CAPTURE_DIR
@@ -1988,6 +1991,7 @@ def _run_single_round(
     idle_power_duration_seconds: float | None,
     capture_backend: str,
     battery_power_source: str | None,
+    execution_order: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     timestamp = datetime.now(timezone.utc).replace(microsecond=0)
     run_id = (
@@ -2318,6 +2322,8 @@ def _run_single_round(
                 ),
             },
         }
+        if execution_order is not None:
+            meta["execution_order"] = execution_order
         validate_run_meta(meta)
         validate_summary_metrics(summary)
         _write_json_atomic(run_dir / "run_meta.json", meta)
@@ -2327,6 +2333,164 @@ def _run_single_round(
         if s3b_recorder_started and s3b_recorder is not None:
             s3b_recorder.abort()
         raise
+
+
+def parse_engine_list(raw: str) -> tuple[str, ...]:
+    parts = tuple(part.strip() for part in raw.split(","))
+    if not parts or any(not part for part in parts):
+        raise ValueError(
+            "--engines must be a comma-separated list of non-empty engine IDs"
+        )
+    if len(parts) < 2:
+        raise ValueError("--engines requires at least two engine IDs")
+    if len(set(parts)) != len(parts):
+        raise ValueError("--engines must not contain duplicate engine IDs")
+    return parts
+
+
+def parse_scenario_rounds(
+    raw: str,
+    *,
+    allowed_workloads: Collection[str] | None = None,
+) -> dict[str, int]:
+    if not raw.strip():
+        raise ValueError(
+            "--scenario-rounds must be a non-empty comma-separated list"
+        )
+    allowed = (
+        set(allowed_workloads) if allowed_workloads is not None else None
+    )
+    parsed: dict[str, int] = {}
+    for entry in raw.split(","):
+        token = entry.strip()
+        if not token or token.count("=") != 1:
+            raise ValueError(
+                f"invalid --scenario-rounds entry {entry!r}; "
+                "expected SCENARIO=ROUNDS"
+            )
+        scenario, rounds_text = (part.strip() for part in token.split("=", 1))
+        if not scenario or not rounds_text:
+            raise ValueError(
+                f"invalid --scenario-rounds entry {entry!r}; "
+                "expected SCENARIO=ROUNDS"
+            )
+        if allowed is not None and scenario not in allowed:
+            raise ValueError(
+                f"unknown scenario {scenario!r}; expected one of "
+                + ", ".join(sorted(allowed))
+            )
+        try:
+            rounds = int(rounds_text)
+        except ValueError as exc:
+            raise ValueError(
+                f"rounds for scenario {scenario!r} must be an integer"
+            ) from exc
+        if rounds < 1:
+            raise ValueError(
+                f"rounds for scenario {scenario!r} must be >= 1"
+            )
+        if scenario in parsed:
+            raise ValueError(f"duplicate scenario {scenario!r}")
+        parsed[scenario] = rounds
+    return parsed
+
+
+def resolve_round_count(
+    workload_id: str,
+    default_rounds: int,
+    scenario_rounds: Mapping[str, int] | None,
+) -> int:
+    if default_rounds < 1:
+        raise ValueError("--rounds must be >= 1")
+    if scenario_rounds is None:
+        return default_rounds
+    override = scenario_rounds.get(workload_id)
+    if override is None:
+        return default_rounds
+    if (
+        isinstance(override, bool)
+        or not isinstance(override, int)
+        or override < 1
+    ):
+        raise ValueError(f"rounds for scenario {workload_id!r} must be >= 1")
+    return override
+
+
+def build_run_schedule(
+    engine_ids: Sequence[str],
+    *,
+    rounds: int,
+    round_start: int = 1,
+    interleave: bool = False,
+) -> list[tuple[int, str]]:
+    normalized = tuple(engine_ids)
+    if not normalized:
+        raise ValueError("at least one engine is required")
+    if any(
+        not isinstance(engine_id, str) or not engine_id
+        for engine_id in normalized
+    ):
+        raise ValueError("engine IDs must be non-empty strings")
+    if len(set(normalized)) != len(normalized):
+        raise ValueError("engine IDs must be unique")
+    if rounds < 1:
+        raise ValueError("rounds must be >= 1")
+    if round_start < 1:
+        raise ValueError("round_start must be >= 1")
+    if interleave and len(normalized) < 2:
+        raise ValueError("interleave requires at least two engines")
+
+    round_indices = range(round_start, round_start + rounds)
+    if not interleave:
+        return [
+            (round_index, engine_id)
+            for engine_id in normalized
+            for round_index in round_indices
+        ]
+
+    schedule: list[tuple[int, str]] = []
+    for round_index in round_indices:
+        ordered = (
+            normalized
+            if round_index % 2 == 1
+            else tuple(reversed(normalized))
+        )
+        schedule.extend((round_index, engine_id) for engine_id in ordered)
+    return schedule
+
+
+def build_engine_sequence(
+    engine_ids: Sequence[str],
+    *,
+    rounds: int,
+    round_start: int = 1,
+    interleave: bool = False,
+) -> list[str]:
+    return [
+        engine_id
+        for _, engine_id in build_run_schedule(
+            engine_ids,
+            rounds=rounds,
+            round_start=round_start,
+            interleave=interleave,
+        )
+    ]
+
+
+def _parse_engines_arg(value: str) -> tuple[str, ...]:
+    try:
+        return parse_engine_list(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _parse_scenario_rounds_arg(value: str) -> dict[str, int]:
+    try:
+        return parse_scenario_rounds(
+            value, allowed_workloads=ANDROID_WORKLOADS
+        )
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
@@ -2341,11 +2505,34 @@ def build_argument_parser() -> argparse.ArgumentParser:
         default="configs/android_targets.json",
         help="Android target configuration file.",
     )
-    parser.add_argument("--engine", required=True, help="Configured engine_id.")
+    engine_group = parser.add_mutually_exclusive_group(required=True)
+    engine_group.add_argument("--engine", help="Configured engine_id.")
+    engine_group.add_argument(
+        "--engines",
+        type=_parse_engines_arg,
+        help="Comma-separated configured engine_ids for multi-engine runs.",
+    )
+    parser.add_argument(
+        "--interleave",
+        action="store_true",
+        help=(
+            "Run engines in listed order on odd rounds and reversed order on "
+            "even rounds."
+        ),
+    )
+    parser.add_argument(
+        "--cooldown-sec",
+        type=float,
+        default=DEFAULT_COOLDOWN_SECONDS,
+        help=(
+            "Seconds to wait between consecutive runs in multi-engine mode "
+            f"(default: {DEFAULT_COOLDOWN_SECONDS:g})."
+        ),
+    )
     parser.add_argument(
         "--workload",
         required=True,
-        choices=sorted({"S1", "S2", "S3a", "S3b", "S4"}),
+        choices=sorted(ANDROID_WORKLOADS),
         help="Benchmark workload ID.",
     )
     parser.add_argument(
@@ -2378,6 +2565,14 @@ def build_argument_parser() -> argparse.ArgumentParser:
         type=int,
         default=3,
         help="Number of independent rounds to capture.",
+    )
+    parser.add_argument(
+        "--scenario-rounds",
+        type=_parse_scenario_rounds_arg,
+        help=(
+            "Per-workload round overrides, e.g. "
+            "S1=5,S2=5,S3a=3,S3b=3; overrides --rounds for those scenarios."
+        ),
     )
     parser.add_argument(
         "--round-start",
@@ -2542,14 +2737,56 @@ def _collect_ready_environment(
     )
 
 
+@dataclass(frozen=True)
+class _PreparedEngine:
+    target: AndroidTarget
+    workload: AndroidWorkload
+    environment: dict[str, Any]
+    storage: AndroidStorageResult
+    package_uid: int
+
+
+def _select_serial_for_engines(
+    config: AndroidBenchConfig,
+    requested: str | None,
+    engine_ids: Sequence[str],
+) -> str:
+    if requested is not None:
+        return requested
+    addresses = {
+        config.targets[engine_id].wireless_adb_address
+        for engine_id in engine_ids
+    }
+    if len(addresses) == 1:
+        return next(iter(addresses))
+    raise PreflightError(
+        "multiple wireless ADB addresses are configured; pass --serial explicitly"
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.rounds < 1:
         print("run_android_bench failed: --rounds must be >= 1", file=sys.stderr)
         return 2
+    if not math.isfinite(args.cooldown_sec) or args.cooldown_sec < 0.0:
+        print(
+            "run_android_bench failed: --cooldown-sec must be a finite "
+            "number >= 0",
+            file=sys.stderr,
+        )
+        return 2
     if args.round_start < 1:
         print(
             "run_android_bench failed: --round-start must be >= 1",
+            file=sys.stderr,
+        )
+        return 2
+    engine_ids = args.engines if args.engines is not None else (args.engine,)
+    if args.interleave and len(engine_ids) < 2:
+        print(
+            "run_android_bench failed: --interleave requires --engines with "
+            "at least two engines",
             file=sys.stderr,
         )
         return 2
@@ -2566,31 +2803,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     screen_timeout_to_restore: str | None = None
     try:
         config = load_android_config(args.config)
-        if args.engine not in config.targets:
-            raise PreflightError(
-                f"engine {args.engine!r} is not configured; available: "
-                + ", ".join(sorted(config.targets))
-            )
+        for engine_id in engine_ids:
+            if engine_id not in config.targets:
+                raise PreflightError(
+                    f"engine {engine_id!r} is not configured; available: "
+                    + ", ".join(sorted(config.targets))
+                )
         if args.workload not in config.workloads:
             raise PreflightError(
                 f"workload {args.workload!r} is not configured"
             )
-        target = config.targets[args.engine]
-        workload = config.workloads[args.workload]
-        workload = replace(
-            workload,
-            d2=_resolve_d2_settings(target, workload),
+        scenario_rounds = args.scenario_rounds or {}
+        unconfigured_scenarios = sorted(
+            set(scenario_rounds) - set(config.workloads)
+        )
+        if unconfigured_scenarios:
+            raise PreflightError(
+                "--scenario-rounds references unconfigured workload(s): "
+                + ", ".join(unconfigured_scenarios)
+            )
+        base_workload = config.workloads[args.workload]
+        rounds = resolve_round_count(
+            base_workload.workload_id, args.rounds, scenario_rounds
         )
         capture_backend = args.capture_backend or config.capture_backend
         if (
-            workload.workload_id == "S3b"
-            and workload.save_entry != "day1_slot1_advance_to_midnight"
+            base_workload.workload_id == "S3b"
+            and base_workload.save_entry != "day1_slot1_advance_to_midnight"
         ):
             raise PreflightError(
                 "S3b save_entry must be day1_slot1_advance_to_midnight"
             )
         _ensure_script_for_workload(
-            workload,
+            base_workload,
             Path(args.prepare_script).resolve()
             if args.prepare_script
             else None,
@@ -2602,73 +2847,102 @@ def main(argv: Sequence[str] | None = None) -> int:
             else None,
             args.interactive_pause,
         )
-        if (
-            workload.d2 is not None
-            and workload.d2.reference_image is not None
-            and not workload.d2.reference_image.is_file()
-        ):
-            raise PreflightError(
-                f"D2 reference image not found: {workload.d2.reference_image}"
+        resolved_workloads: dict[str, AndroidWorkload] = {}
+        for engine_id in engine_ids:
+            target = config.targets[engine_id]
+            resolved_workload = replace(
+                base_workload,
+                d2=_resolve_d2_settings(target, base_workload),
             )
-        serial = _select_serial(config, args.serial, target)
-        if workload.workload_id == "S4" and not is_network_serial(serial):
+            if (
+                resolved_workload.d2 is not None
+                and resolved_workload.d2.reference_image is not None
+                and not resolved_workload.d2.reference_image.is_file()
+            ):
+                raise PreflightError(
+                    "D2 reference image not found: "
+                    f"{resolved_workload.d2.reference_image}"
+                )
+            resolved_workloads[engine_id] = resolved_workload
+        serial = _select_serial_for_engines(config, args.serial, engine_ids)
+        if base_workload.workload_id == "S4" and not is_network_serial(serial):
             raise PreflightError(
                 "S4 requires a wireless ADB serial in HOST:PORT form"
             )
         client = AdbClient(config.adb_path, serial=serial)
         client.ensure_ready(serial)
+        schedule = build_run_schedule(
+            engine_ids,
+            rounds=rounds,
+            round_start=args.round_start,
+            interleave=args.interleave,
+        )
         screen_timeout_to_restore, temporary_timeout_ms = (
-            _prepare_screen_timeout(client, workload, args.rounds)
+            _prepare_screen_timeout(client, base_workload, len(schedule))
         )
-        package_dump = client.shell(
-            ["dumpsys", "package", target.package_name]
-        )
-        package_uid = parse_package_uid(package_dump)
-        storage = probe_android_storage(client, target.package_name)
-        if storage.warning is not None:
-            print(f"warning: {storage.warning}", file=sys.stderr)
-        _force_stop_app(client, target)
-        launch_app(client, target)
-        time.sleep(2.0)
-        environment = _collect_ready_environment(client, config, target)
-        environment["collection_controls"] = {
-            "screen_off_timeout_original_ms": (
-                int(screen_timeout_to_restore)
-                if screen_timeout_to_restore is not None
-                else None
-            ),
-            "screen_off_timeout_temporary_ms": temporary_timeout_ms,
-            "screen_off_timeout_restored_after_run": (
-                screen_timeout_to_restore is not None
-            ),
-        }
-        android_environment = environment["android"]
-        runtime_environment = dict(environment["device"])
-        runtime_environment.update(android_environment)
-        environment_gate = validate_collection_environment(
-            runtime_environment,
-            allow_non_60hz=args.allow_non_60hz,
-            strict_env=args.strict_env,
-        )
-        for warning in environment_gate.warnings:
-            print(f"warning: {warning}", file=sys.stderr)
-        environment["environment_deviations"] = (
-            environment_gate.deviations
-        )
-        layer_info = environment["surfaceflinger"]
-        if not layer_info["configured_layer_valid"]:
-            raise PreflightError(
-                f"configured SurfaceFlinger layer {target.surfaceflinger_layer!r} "
-                "failed --latency validation; suggested_selector="
-                f"{layer_info['recommended_selector']!r}"
+        prepared_engines: dict[str, _PreparedEngine] = {}
+        for engine_id in engine_ids:
+            target = config.targets[engine_id]
+            workload = resolved_workloads[engine_id]
+            package_dump = client.shell(
+                ["dumpsys", "package", target.package_name]
+            )
+            package_uid = parse_package_uid(package_dump)
+            storage = probe_android_storage(client, target.package_name)
+            if storage.warning is not None:
+                print(f"warning: {storage.warning}", file=sys.stderr)
+            _force_stop_app(client, target)
+            launch_app(client, target)
+            time.sleep(2.0)
+            environment = _collect_ready_environment(client, config, target)
+            environment["collection_controls"] = {
+                "screen_off_timeout_original_ms": (
+                    int(screen_timeout_to_restore)
+                    if screen_timeout_to_restore is not None
+                    else None
+                ),
+                "screen_off_timeout_temporary_ms": temporary_timeout_ms,
+                "screen_off_timeout_restored_after_run": (
+                    screen_timeout_to_restore is not None
+                ),
+            }
+            android_environment = environment["android"]
+            runtime_environment = dict(environment["device"])
+            runtime_environment.update(android_environment)
+            environment_gate = validate_collection_environment(
+                runtime_environment,
+                allow_non_60hz=args.allow_non_60hz,
+                strict_env=args.strict_env,
+            )
+            for warning in environment_gate.warnings:
+                print(f"warning: {warning}", file=sys.stderr)
+            environment["environment_deviations"] = (
+                environment_gate.deviations
+            )
+            layer_info = environment["surfaceflinger"]
+            if not layer_info["configured_layer_valid"]:
+                raise PreflightError(
+                    f"configured SurfaceFlinger layer "
+                    f"{target.surfaceflinger_layer!r} failed --latency "
+                    "validation; suggested_selector="
+                    f"{layer_info['recommended_selector']!r}"
+                )
+            prepared_engines[engine_id] = _PreparedEngine(
+                target=target,
+                workload=workload,
+                environment=environment,
+                storage=storage,
+                package_uid=package_uid,
             )
         output_root = Path(args.output_root).resolve()
         output_root.mkdir(parents=True, exist_ok=True)
         idle_power_mw: float | None = None
         idle_power_duration_seconds: float | None = None
         battery_power_source: str | None = None
-        if workload.workload_id == "S4":
-            _force_stop_app(client, target)
+        multi_engine = len(engine_ids) > 1
+        if base_workload.workload_id == "S4":
+            for engine_id in engine_ids:
+                _force_stop_app(client, config.targets[engine_id])
             battery_power_source = probe_battery_power_source(
                 client, config.battery_sysfs_root
             )
@@ -2679,6 +2953,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             idle_power_mw, idle_power_duration_seconds = _measure_idle_baseline(
                 client, config, battery_power_source
             )
+        elif multi_engine:
+            for engine_id in engine_ids:
+                _force_stop_app(client, config.targets[engine_id])
         prepare_override = (
             Path(args.prepare_script).resolve()
             if args.prepare_script
@@ -2694,17 +2971,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.pre_advance_script
             else None
         )
-        for round_index in range(
-            args.round_start, args.round_start + args.rounds
-        ):
+        execution_order = (
+            EXECUTION_ORDER_INTERLEAVED if args.interleave else None
+        )
+        for run_position, (round_index, engine_id) in enumerate(schedule):
+            prepared = prepared_engines[engine_id]
             run_dir, summary = _run_single_round(
                 client=client,
                 config=config,
-                target=target,
-                workload=workload,
-                environment=environment,
-                storage=storage,
-                package_uid=package_uid,
+                target=prepared.target,
+                workload=prepared.workload,
+                environment=prepared.environment,
+                storage=prepared.storage,
+                package_uid=prepared.package_uid,
                 round_index=round_index,
                 output_root=output_root,
                 cache_state=args.cache_state,
@@ -2717,12 +2996,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 idle_power_duration_seconds=idle_power_duration_seconds,
                 capture_backend=capture_backend,
                 battery_power_source=battery_power_source,
+                execution_order=execution_order,
             )
             frame = summary["frame_pacing"]
             print(
                 f"OK {run_dir} | frames={frame['sample_frames']} "
                 f"avg_fps={frame['avg_fps']:.2f}"
             )
+            if multi_engine and run_position + 1 < len(schedule):
+                _force_stop_app(client, prepared.target)
+                if args.cooldown_sec > 0.0:
+                    time.sleep(args.cooldown_sec)
     except (
         AdbError,
         AndroidBenchError,

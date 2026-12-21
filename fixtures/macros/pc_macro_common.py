@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 PROFILE_PATH = Path(__file__).with_name("pc_profiles.json")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 ALLOW_UNVERIFIED_ENV = "IMB_PC_ALLOW_UNVERIFIED"
 PROFILE_OVERRIDE_ENV = "IMB_PC_MACRO_PROFILE"
 WINDOW_DISCOVERY_TIMEOUT_SECONDS = 30.0
@@ -32,6 +35,148 @@ class KeySink(Protocol):
 
     def right_click(self) -> None:
         ...
+
+    def capture_frame(self) -> Any:
+        ...
+
+
+def _wait_for_reference(
+    sink: KeySink,
+    step: Mapping[str, Any],
+    label: str,
+    sleep: Callable[[float], None],
+) -> None:
+    import cv2
+    import numpy as np
+
+    from scripts.pc.detect_tti import compute_mse, compute_ssim
+
+    raw_reference = step.get("reference")
+    if not isinstance(raw_reference, str) or not raw_reference.strip():
+        raise PcMacroError(f"{label}.reference must be a non-empty path")
+    reference_path = Path(raw_reference.strip())
+    if not reference_path.is_absolute():
+        reference_path = REPO_ROOT / reference_path
+    reference = cv2.imread(str(reference_path), cv2.IMREAD_COLOR)
+    if reference is None:
+        raise PcMacroError(
+            f"{label}.reference cannot be read: {reference_path}"
+        )
+
+    timeout = step.get("timeout_seconds", 30.0)
+    poll = step.get("poll_interval_seconds", 0.1)
+    for field, value, allow_zero in (
+        ("timeout_seconds", timeout, False),
+        ("poll_interval_seconds", poll, False),
+    ):
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(float(value))
+            or float(value) < 0.0
+            or (not allow_zero and float(value) == 0.0)
+        ):
+            raise PcMacroError(
+                f"{label}.{field} must be a finite number > 0"
+            )
+
+    raw_roi = step.get("roi")
+    roi: tuple[int, int, int, int] | None = None
+    if raw_roi is not None:
+        if not isinstance(raw_roi, Mapping):
+            raise PcMacroError(f"{label}.roi must be an object")
+        values: list[int] = []
+        for key in ("x", "y", "width", "height"):
+            value = raw_roi.get(key)
+            if (
+                not isinstance(value, int)
+                or isinstance(value, bool)
+                or value < 0
+            ):
+                raise PcMacroError(
+                    f"{label}.roi.{key} must be a non-negative integer"
+                )
+            values.append(value)
+        x, y, width, height = values
+        if width == 0 or height == 0:
+            raise PcMacroError(
+                f"{label}.roi width and height must be positive"
+            )
+        if y + height > reference.shape[0] or x + width > reference.shape[1]:
+            raise PcMacroError(
+                f"{label}.roi does not fit inside reference "
+                f"{reference.shape[1]}x{reference.shape[0]}"
+            )
+        roi = (x, y, width, height)
+        reference = reference[y : y + height, x : x + width]
+
+    raw_mse = step.get("mse_threshold", 100.0)
+    raw_ssim = step.get("ssim_threshold", 0.98)
+    consecutive_frames = step.get("consecutive_frames", 2)
+    if (
+        not isinstance(consecutive_frames, int)
+        or isinstance(consecutive_frames, bool)
+        or consecutive_frames < 1
+    ):
+        raise PcMacroError(
+            f"{label}.consecutive_frames must be an integer >= 1"
+        )
+    try:
+        mse_threshold = float(raw_mse)
+        ssim_threshold = float(raw_ssim)
+    except (TypeError, ValueError) as exc:
+        raise PcMacroError(f"{label} thresholds must be numeric") from exc
+    if not math.isfinite(mse_threshold) or mse_threshold < 0.0:
+        raise PcMacroError(f"{label}.mse_threshold must be >= 0")
+    if not math.isfinite(ssim_threshold) or not -1.0 <= ssim_threshold <= 1.0:
+        raise PcMacroError(f"{label}.ssim_threshold must be within [-1, 1]")
+
+    if not hasattr(sink, "capture_frame"):
+        raise PcMacroError(
+            f"{label} requires a sink with capture_frame support"
+        )
+    reference_gray = cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY)
+    deadline = time.monotonic() + float(timeout)
+    matches_in_a_row = 0
+    while True:
+        frame = sink.capture_frame()
+        if not isinstance(frame, np.ndarray) or frame.ndim != 3:
+            raise PcMacroError(
+                f"{label} capture_frame must return a color frame array"
+            )
+        candidate = frame
+        if roi is not None:
+            x, y, width, height = roi
+            if y + height > frame.shape[0] or x + width > frame.shape[1]:
+                raise PcMacroError(
+                    f"{label}.roi does not fit inside captured frame "
+                    f"{frame.shape[1]}x{frame.shape[0]}"
+                )
+            candidate = frame[y : y + height, x : x + width]
+        if candidate.shape[:2] != reference_gray.shape:
+            raise PcMacroError(
+                f"{label} captured region "
+                f"{candidate.shape[1]}x{candidate.shape[0]} does not match "
+                f"reference {reference_gray.shape[1]}x{reference_gray.shape[0]}"
+            )
+        candidate_gray = cv2.cvtColor(candidate, cv2.COLOR_BGR2GRAY)
+        mse = compute_mse(candidate_gray, reference_gray)
+        matches = (
+            mse <= mse_threshold
+            and compute_ssim(candidate_gray, reference_gray) >= ssim_threshold
+        )
+        if matches:
+            matches_in_a_row += 1
+            if matches_in_a_row >= consecutive_frames:
+                return
+        else:
+            matches_in_a_row = 0
+        if time.monotonic() >= deadline:
+            raise PcMacroError(
+                f"{label} timed out after {float(timeout):g}s waiting for "
+                f"{reference_path}"
+            )
+        sleep(float(poll))
 
 
 def _profile_path() -> Path:
@@ -208,6 +353,8 @@ def execute_steps(
                     f"{label}.seconds must be a finite number >= 0"
                 )
             sleep(float(seconds))
+        elif action == "wait_for_reference":
+            _wait_for_reference(sink, step, label, sleep)
         else:
             raise PcMacroError(f"{label} has unknown action {action!r}")
         if after_step is not None:
@@ -520,10 +667,14 @@ class WindowsKeySink:
         }
         extended = name in {"UP", "DOWN", "LEFT", "RIGHT"}
         scan_code = scan_codes[name]
-        if os.environ.get("IMB_ENGINE_ID") == "wolf_original":
-            # The original WOLF runtime reads DirectInput-style key state, so
+        if os.environ.get("IMB_ENGINE_ID") in {
+            "wolf_original",
+            "lwsmf_steam_original",
+        }:
+            # Shipped WOLF runtimes read DirectInput-style key state, so
             # injected keybd_event strokes are required (WM_KEYDOWN posts are
-            # ignored). The rebuilt Godot front-end is the opposite.
+            # insufficient for confirm keys). Rebuilt front-ends are the
+            # opposite.
             keybd_event = self.user32.keybd_event
             keybd_event.argtypes = [
                 wintypes.BYTE,
@@ -581,6 +732,16 @@ class WindowsKeySink:
         time.sleep(0.03)
         self.user32.mouse_event(0x0004, 0, 0, 0, 0)
         time.sleep(0.05)
+
+    def capture_frame(self) -> Any:
+        from scripts.pc.window_capture import WindowFrameCapture
+
+        with WindowFrameCapture(
+            self.window_handle,
+            self.expected_width,
+            self.expected_height,
+        ) as capture:
+            return capture.grab().copy()
 
     def right_click(self) -> None:
         self.ensure_ready()

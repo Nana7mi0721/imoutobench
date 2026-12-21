@@ -148,11 +148,76 @@ def _relative_range(minimum: float, maximum: float, median: float) -> float | No
     return spread / abs(median)
 
 
+def _normalize_jitter_abs_deadbands(
+    deadbands: Mapping[str, float] | None,
+) -> dict[str, float]:
+    if deadbands is None:
+        return {}
+    if not isinstance(deadbands, Mapping):
+        raise ValueError("jitter_abs_deadbands must be a mapping")
+    normalized: dict[str, float] = {}
+    for metric_name, value in deadbands.items():
+        if not isinstance(metric_name, str) or not metric_name.strip():
+            raise ValueError(
+                "jitter_abs_deadbands metric names must be non-empty strings"
+            )
+        if not _is_finite_number(value) or float(value) < 0.0:
+            raise ValueError(
+                f"jitter_abs_deadbands[{metric_name!r}] must be a "
+                "finite number >= 0"
+            )
+        normalized[metric_name] = float(value)
+    return normalized
+
+
+def scored_metrics_by_group_scenario(
+    config: Mapping[str, Any],
+) -> dict[tuple[str, str], set[str]]:
+    """Collect directly scored metrics and their pacing inputs by group/scenario."""
+    groups = config.get("groups")
+    if not isinstance(groups, Mapping):
+        raise ScoringError("scoring config groups must be an object")
+
+    scored: dict[tuple[str, str], set[str]] = {}
+    for group_name, group_config in groups.items():
+        if not isinstance(group_config, Mapping):
+            continue
+        subscores = group_config.get("subscores")
+        if not isinstance(subscores, Mapping):
+            continue
+        for subscore_config in subscores.values():
+            if not isinstance(subscore_config, Mapping):
+                continue
+            metrics = subscore_config.get("metrics")
+            if not isinstance(metrics, list):
+                continue
+            for metric_config in metrics:
+                if not isinstance(metric_config, Mapping):
+                    continue
+                workload_id = metric_config.get("workload_id")
+                if not isinstance(workload_id, str) or not workload_id.strip():
+                    continue
+                bucket = scored.setdefault(
+                    (str(group_name), workload_id), set()
+                )
+                for key in ("metric", "pace_metric"):
+                    metric_path = metric_config.get(key)
+                    if isinstance(metric_path, str) and metric_path.strip():
+                        bucket.add(metric_path)
+    return scored
+
+
 def aggregate_records(
-    records: Sequence[RunRecord], jitter_threshold: float = 0.15
+    records: Sequence[RunRecord],
+    jitter_threshold: float = 0.15,
+    scored_metrics_by_group_scenario: (
+        Mapping[tuple[str, str], set[str]] | None
+    ) = None,
+    jitter_abs_deadbands: Mapping[str, float] | None = None,
 ) -> list[dict[str, Any]]:
     if not math.isfinite(jitter_threshold) or jitter_threshold <= 0.0:
         raise ValueError("jitter_threshold must be a finite number > 0")
+    deadbands = _normalize_jitter_abs_deadbands(jitter_abs_deadbands)
 
     grouped: dict[tuple[str, str, str], list[RunRecord]] = {}
     for record in records:
@@ -172,8 +237,16 @@ def aggregate_records(
             ).items():
                 samples_by_metric.setdefault(metric_name, []).append(value)
 
+        scored_metrics: set[str] | None = None
+        if scored_metrics_by_group_scenario is not None:
+            mapped_metrics = scored_metrics_by_group_scenario.get(
+                (platform_group, workload_id), set()
+            )
+            scored_metrics = set(mapped_metrics or ())
+
         aggregated_metrics: dict[str, dict[str, float | None]] = {}
         jitter_metrics: list[dict[str, Any]] = []
+        observational_jitter_metrics: list[dict[str, Any]] = []
         for metric_name, samples in sorted(samples_by_metric.items()):
             minimum = min(samples)
             maximum = max(samples)
@@ -185,16 +258,21 @@ def aggregate_records(
                 "max": maximum,
                 "range_ratio": range_ratio,
             }
+            spread = maximum - minimum
+            abs_deadband = deadbands.get(metric_name, 0.0)
             over_threshold = (
-                range_ratio is None or range_ratio > jitter_threshold
-            ) and maximum > minimum
+                spread > abs_deadband
+                and (range_ratio is None or range_ratio > jitter_threshold)
+            )
             if over_threshold:
-                jitter_metrics.append(
-                    {
-                        "metric": metric_name,
-                        "range_ratio": range_ratio,
-                    }
-                )
+                entry = {
+                    "metric": metric_name,
+                    "range_ratio": range_ratio,
+                }
+                if scored_metrics is None or metric_name in scored_metrics:
+                    jitter_metrics.append(entry)
+                else:
+                    observational_jitter_metrics.append(entry)
 
         aggregates.append(
             {
@@ -207,6 +285,7 @@ def aggregate_records(
                 "jitter_warning": bool(jitter_metrics),
                 "jitter_threshold": jitter_threshold,
                 "jitter_metrics": jitter_metrics,
+                "observational_jitter_metrics": observational_jitter_metrics,
             }
         )
     return aggregates
@@ -239,6 +318,11 @@ def load_scoring_config(path: str | Path = DEFAULT_WEIGHTS_PATH) -> dict[str, An
         value = config.get(key)
         if not _is_finite_number(value) or float(value) <= 0.0:
             raise ScoringError(f"scoring config {key} must be a finite number > 0")
+    if config.get("jitter_abs_deadbands") is not None:
+        try:
+            _normalize_jitter_abs_deadbands(config["jitter_abs_deadbands"])
+        except ValueError as exc:
+            raise ScoringError(f"scoring config {exc}") from exc
     score_floor = float(config["score_floor"])
     score_cap = float(config["score_cap"])
     if not (0.0 < score_floor < 100.0 < score_cap):
@@ -720,8 +804,22 @@ def aggregate_directory(
 ) -> AggregateBundle:
     config = load_scoring_config(weights_path)
     records = load_runs(input_path)
+    raw_deadbands = config.get("jitter_abs_deadbands")
+    deadbands = (
+        {
+            str(metric_name): float(value)
+            for metric_name, value in raw_deadbands.items()
+        }
+        if isinstance(raw_deadbands, Mapping)
+        else None
+    )
     aggregates = aggregate_records(
-        records, jitter_threshold=float(config["jitter_threshold"])
+        records,
+        jitter_threshold=float(config["jitter_threshold"]),
+        scored_metrics_by_group_scenario=scored_metrics_by_group_scenario(
+            config
+        ),
+        jitter_abs_deadbands=deadbands,
     )
     return AggregateBundle(runs=tuple(records), aggregates=tuple(aggregates))
 

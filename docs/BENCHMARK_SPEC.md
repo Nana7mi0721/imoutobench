@@ -168,7 +168,9 @@ WOLF_DATA_ROOT=<path/to/Data> cargo test --release -p wolf-game --test m3_perf_b
 
 ## 5. 标准化测试剧本（Workloads）
 
-每个引擎版本必须完整执行以下固定场景。**S1、S2、S3a、S3b 各重复执行 3 轮**（每轮彻底重启进程），取 3 轮的**中位数（Median）**作为最终成绩；若 3 轮极差超过中位数的 **15%**，则追加 2 轮并标记环境抖动告警。**S4 执行 2 轮**取均值（需间隔充分降温）。
+每个引擎版本必须完整执行以下固定场景。**S1、S2（Load 场景）默认/推荐执行 5 轮，S3a、S3b 默认执行 3 轮**（每轮彻底重启进程），取各轮**中位数（Median）**作为最终成绩；**S4 执行 2 轮**取均值（需间隔充分降温）。
+
+抖动加测门控只检查当前 `(platform_group, workload_id)` 实际参与计分的指标（含 `ratio_deficit` / `excess_over_floor` 使用的 `pace_metric`）：仅当指标同时满足**极差 `max - min` 大于 `jitter_abs_deadbands` 对应绝对死区**且**极差/中位数超过 15%**（或中位数为 0 且存在非零极差）时，才追加 2 轮并标记环境抖动告警。`max - min <= deadband` 时不判抖动。非计分观测指标超过相对阈值时仅记入 `observational_jitter_metrics` 并在报告附注中披露，不触发强制加测。
 
 | 剧本 ID | 场景名称 | 适用平台 | 前置存档入口 | 有效采样时长 | 操作序列与观测重点 |
 | --- | --- | --- | --- | --- | --- |
@@ -177,6 +179,18 @@ WOLF_DATA_ROOT=<path/to/Data> cargo test --release -p wolf-game --test m3_perf_b
 | **S3a** | 白天卧室高频交互压测 | PC / Android | **Slot 1**（Day 1 正常卧室） | 60s | 读档进卧室稳定后，按固定脚本每 2 秒循环：打开主菜单 → 切换页签 → 触发日常对话/翻页 → 返回卧室（测常规交互 1% Low FPS、P99 帧时间与峰值内存） |
 | **S3b** | 深夜互动 UI 压测 | PC / Android | PC 组：**Slot 2**（Day 1 深夜）；Android 组：**Slot 1 推进至深夜**（推进阶段不计时） | 60s | 进入 Day 1 深夜画面稳定 3 秒后开启采样，反复触发/操作/关闭夜间互动 UI（测全作最重 UI 合成负载下的展开耗时、1% Low FPS、P99/Max 帧耗时与 GC/解码毛刺） |
 | **S4** | 连续巡航续航与温控 | Android | **Slot 1**（Day 1 正常卧室） | 300s（5 分钟） | 无线 ADB 拔线状态，从 Slot 1 进入卧室后持续运行 5 分钟（静置或固定节奏交互），采样电池功耗、温升与后段帧率衰减 |
+
+### 5.1 S3c 长时切图回落 / 快进高压观测（非计分草案）
+
+S3c 是预留给后续版本的**非计分观测场景**，不进入 `configs/scoring_weights.json`，不影响现有 PC/Android 正式批次与 `spec_version = "1.1"` 原始采集目录的兼容性。
+
+- **目标**：观察长时高频交互下的内存增长趋势、1% Low FPS 衰减以及退出高压后内存是否回落。
+- **执行方式**：连续 180 秒执行高频切图 + 对话快进，或完成 10 次 `S2 ↔ S3b` 场景循环（二选一，须在元数据中注明）。
+- **采样**：每 10 秒采样一次 `ram_mb` 与 `1% Low FPS`。
+- **输出**：
+  - `ram_slope_mb_per_min`：对采样时间与 `ram_mb` 做线性回归得到的每分钟内存斜率（MB/min）。
+  - `post_reclaim_ram_mb`：高压阶段结束后切回标题或低负载场景并稳定 10 秒后的内存读数（MB）。
+- **约束**：仅观测、不计分、不触发抖动加测门控。本轮只在本规范定义草案，不修改 `schema.py` 现有必填字段；未来若正式纳入，应以可选观测扩展字段或新 schema 版本落地，继续兼容既有 `raw_data/`。
 
 ## 6. 原始数据与汇总 Schema 规范
 
@@ -286,7 +300,7 @@ Android `collection` 段必须保留采集环境与实际通道证据，至少�
 
 ## 7. 跑分归一化与综合评分算法
 
-为提供直观的跨引擎对比视图，`ImoutoBench` 从计分引擎 `2.0` 起采用**阻尼幂律相对分 + 加权几何平均**。采集协议版本与计分算法版本相互独立：`spec_version` 保持 `1.1`，既有 `raw_data/` 无需修改；`scoring_version` 标识计分模型，当前为 `2.0`。
+为提供直观的跨引擎对比视图，`ImoutoBench` 从计分引擎 `2.0` 起采用**阻尼幂律相对分 + 加权几何平均**。采集协议版本与计分算法版本相互独立：`spec_version` 保持 `1.1`，既有 `raw_data/` 无需修改；`scoring_version` 标识计分模型，当前为 `2.1`。v2.1 将 PC 组 `s3b_cpu_avg_pct` 的 `delta` 由 `0.25` 放宽至 `0.50`，并引入按计分指标门控的抖动告警与绝对死区机制。
 
 ### 7.1 单项得分换算
 
@@ -329,7 +343,7 @@ $$S=\operatorname{clamp}(S_{\text{raw}},S_{\min},S_{\max}),\quad [S_{\min},S_{\m
 | PC / Android | smoothness | S2 / S3a / S3b P99 帧时间 | `excess_over_floor` | 0.5 | 0.55 |
 | PC / Android | efficiency | S2 RAM/PSS 中位数 | `damped_lower` | 32 | 0.70 |
 | PC / Android | efficiency | S3b RAM/PSS 峰值 | `damped_lower` | 32 | 0.70 |
-| PC | efficiency | S3b CPU 平均占用 | `damped_lower` | 0.25 | 0.70 |
+| PC | efficiency | S3b CPU 平均占用 | `damped_lower` | 0.50 | 0.70 |
 | Android | efficiency | S3b CPU 平均占用 | `damped_lower` | 1.0 | 0.70 |
 | Android | power_thermal | S4 净平均功耗 | `damped_lower` | 100 | 0.85 |
 | Android | power_thermal | S4 电池温升 | `damped_lower` | 1.0 | 0.80 |
@@ -351,7 +365,14 @@ $$\text{ImoutoBench Score} = \exp\left(\frac{\sum_k w_k \ln(\text{SubScore}_k)}{
 | **资源效率分（Efficiency）** | S2 稳态 RAM/PSS、S3b 峰值 RAM/PSS、S3b 平均 CPU 占用 | 30% | 20% |
 | **续航温控分（Power & Thermal）** | S4 净平均功耗 (mW)、S4 电池温升 ΔT (°C) | — | 25% |
 
-> 说明：静态体积（D1）与内部微基准（D6）默认单独以对比卡片展示，不混入运行时性能总分，避免“静态压缩率”掩盖实时运行表现。
+> 说明：静态体积（D1）、内部微基准（D6）与运行时内存净增量（`S2 RAM/PSS 中位数 - S1 RAM/PSS 中位数`、`S3b RAM/PSS 峰值 - S1 RAM/PSS 中位数`）仅作独立对比或观测披露，不混入运行时性能总分，避免静态压缩率或进程基线差异掩盖实时运行表现。
+
+### 7.4 抖动门控与观测披露（v2.1）
+
+- **计分指标集合**：由 `configs/scoring_weights.json` 中各平台组、子项、场景的 `metric` 与 `pace_metric` 自动汇总。仅该集合内的指标可以触发 `jitter_warning = true` 与强制加测门控。
+- **绝对死区**：顶层 `jitter_abs_deadbands` 按真实指标扁平路径配置最小绝对极差（例如 `frame_pacing.avg_fps`、`latency_ms.cold_start_tti`、`resources.ram_or_pss_median_mb`）。当 `max - min <= deadband` 时，即使相对极差超过 15% 也不判抖动。
+- **观测指标披露**：不在计分集合内的指标超过相对阈值时，记录至 `observational_jitter_metrics`，在报告“抖动告警”章节的附注折叠区单独展示，不标红、不触发强制加测。
+- **运行时内存净增量**：报告展示 `S2 ram_median_mb - S1 ram_median_mb` 与 `S3b ram_peak_mb - S1 ram_median_mb`，用于剥离引擎冷启动进程基线，仅作观测披露，不计入总分。
 
 ## 8. 常见避坑清单与发布披露要求
 

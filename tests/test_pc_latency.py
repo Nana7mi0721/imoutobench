@@ -72,7 +72,12 @@ class _FakeCapture:
 
 def test_pc_profiles_declare_d2_markers_for_every_measured_workload() -> None:
     profiles = load_profiles()
-    for engine_id in ("wolf_original", "imouto_life_monochrome", "lwsmf"):
+    for engine_id in (
+        "wolf_original",
+        "imouto_life_monochrome",
+        "lwsmf",
+        "lwsmf_steam_original",
+    ):
         engine = profiles[engine_id]
         for workload_id in ("S2_prepare", "S3a_prepare"):
             steps = engine[workload_id]["steps"]

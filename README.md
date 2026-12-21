@@ -14,8 +14,9 @@
 
 - `run_meta.json` / `summary_metrics.json` 严格校验；
 - 按平台组、引擎和剧本聚合多轮中位数、最小值、最大值与极差；
-- `scoring_version = 2.0` 阻尼幂律相对分、子项几何平均、加权几何平均综合分与
-  `[25, 400]` 对称双边封顶；
+- `scoring_version = 2.1` 阻尼幂律相对分、子项几何平均、加权几何平均综合分、
+  `[25, 400]` 对称双边封顶、按计分指标门控的绝对死区，以及不计分的运行时内存
+  净增量披露；
 - Markdown 报告和 PC / Android 分组 PNG 图表。
 - PC 黑盒采集：PresentMon CSV 解析、进程树 1 Hz 资源采样、可选 VRAM、
   存储体积探测与基于视频参考帧的 TTI/读档/夜间 UI 延迟检测。
@@ -67,6 +68,19 @@ python scripts/pc/detect_tti.py --video <VIDEO> --reference <PNG> --kind save_lo
 
 ```powershell
 python scripts/pc/run_pc_bench.py --config configs/pc_targets.json --engine imouto_life_monochrome --workload S1 --rounds 1 --cache-state cold
+```
+
+需要抵消跨时段宿主机漂移时，可用 `--engines` 与 `--interleave` 按
+`A-B-B-A` 的轮次顺序运行多引擎组合；`--scenario-rounds` 可按剧本覆盖轮数，
+默认引擎切换冷却为 5 秒。旧版 `--engine ... --rounds ...` 调用保持兼容：
+
+```powershell
+python scripts/pc/run_pc_bench.py `
+  --config configs/pc_targets.json `
+  --engines wolf_original,imouto_life_monochrome `
+  --interleave `
+  --workload S2 `
+  --scenario-rounds S2=5
 ```
 
 采集器会写入 `raw_data/<run_id>/presentmon.csv`、`process_samples.csv`、`run_meta.json` 和 `summary_metrics.json`。配置 `vram_counter_path` 后额外通过 `typeperf` 采集 GPU Dedicated Usage；未配置时 VRAM 明确写为 `null`。

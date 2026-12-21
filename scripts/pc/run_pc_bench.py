@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
 
 import psutil
 
@@ -62,6 +62,8 @@ from scripts.report.schema import (  # noqa: E402
 PLATFORM_GROUP = "pc"
 PC_WORKLOADS = frozenset({"S1", "S2", "S3a", "S3b"})
 CACHE_STATES = frozenset({"cold", "warm"})
+EXECUTION_ORDER_INTERLEAVED = "interleaved_abba"
+DEFAULT_COOLDOWN_SECONDS = 5.0
 MB_DIVISOR = 1024 * 1024
 PRESENTMON_TRIM_PADDING_SECONDS = 3.0
 PRESENTMON_STARTUP_WAIT_SECONDS = 1.0
@@ -1423,6 +1425,7 @@ def _run_single_round(
     prepare_override: Path | None,
     workload_override: Path | None,
     context: RuntimeContext,
+    execution_order: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     _ensure_no_running_presentmon_sessions()
     timestamp = datetime.now(timezone.utc).replace(microsecond=0)
@@ -1829,6 +1832,8 @@ def _run_single_round(
                     **resource_diagnostics,
                 },
             }
+            if execution_order is not None:
+                meta["execution_order"] = execution_order
             validate_run_meta(meta)
             validate_summary_metrics(summary)
             _write_json_atomic(run_dir / "run_meta.json", meta)
@@ -1868,6 +1873,164 @@ def _run_single_round(
                 _stop_presentmon_session(session_name)
 
 
+def parse_engine_list(raw: str) -> tuple[str, ...]:
+    parts = tuple(part.strip() for part in raw.split(","))
+    if not parts or any(not part for part in parts):
+        raise ValueError(
+            "--engines must be a comma-separated list of non-empty engine IDs"
+        )
+    if len(parts) < 2:
+        raise ValueError("--engines requires at least two engine IDs")
+    if len(set(parts)) != len(parts):
+        raise ValueError("--engines must not contain duplicate engine IDs")
+    return parts
+
+
+def parse_scenario_rounds(
+    raw: str,
+    *,
+    allowed_workloads: Collection[str] | None = None,
+) -> dict[str, int]:
+    if not raw.strip():
+        raise ValueError(
+            "--scenario-rounds must be a non-empty comma-separated list"
+        )
+    allowed = (
+        set(allowed_workloads) if allowed_workloads is not None else None
+    )
+    parsed: dict[str, int] = {}
+    for entry in raw.split(","):
+        token = entry.strip()
+        if not token or token.count("=") != 1:
+            raise ValueError(
+                f"invalid --scenario-rounds entry {entry!r}; "
+                "expected SCENARIO=ROUNDS"
+            )
+        scenario, rounds_text = (part.strip() for part in token.split("=", 1))
+        if not scenario or not rounds_text:
+            raise ValueError(
+                f"invalid --scenario-rounds entry {entry!r}; "
+                "expected SCENARIO=ROUNDS"
+            )
+        if allowed is not None and scenario not in allowed:
+            raise ValueError(
+                f"unknown scenario {scenario!r}; expected one of "
+                + ", ".join(sorted(allowed))
+            )
+        try:
+            rounds = int(rounds_text)
+        except ValueError as exc:
+            raise ValueError(
+                f"rounds for scenario {scenario!r} must be an integer"
+            ) from exc
+        if rounds < 1:
+            raise ValueError(
+                f"rounds for scenario {scenario!r} must be >= 1"
+            )
+        if scenario in parsed:
+            raise ValueError(f"duplicate scenario {scenario!r}")
+        parsed[scenario] = rounds
+    return parsed
+
+
+def resolve_round_count(
+    workload_id: str,
+    default_rounds: int,
+    scenario_rounds: Mapping[str, int] | None,
+) -> int:
+    if default_rounds < 1:
+        raise ValueError("--rounds must be >= 1")
+    if scenario_rounds is None:
+        return default_rounds
+    override = scenario_rounds.get(workload_id)
+    if override is None:
+        return default_rounds
+    if (
+        isinstance(override, bool)
+        or not isinstance(override, int)
+        or override < 1
+    ):
+        raise ValueError(f"rounds for scenario {workload_id!r} must be >= 1")
+    return override
+
+
+def build_run_schedule(
+    engine_ids: Sequence[str],
+    *,
+    rounds: int,
+    round_start: int = 1,
+    interleave: bool = False,
+) -> list[tuple[int, str]]:
+    normalized = tuple(engine_ids)
+    if not normalized:
+        raise ValueError("at least one engine is required")
+    if any(
+        not isinstance(engine_id, str) or not engine_id
+        for engine_id in normalized
+    ):
+        raise ValueError("engine IDs must be non-empty strings")
+    if len(set(normalized)) != len(normalized):
+        raise ValueError("engine IDs must be unique")
+    if rounds < 1:
+        raise ValueError("rounds must be >= 1")
+    if round_start < 1:
+        raise ValueError("round_start must be >= 1")
+    if interleave and len(normalized) < 2:
+        raise ValueError("interleave requires at least two engines")
+
+    round_indices = range(round_start, round_start + rounds)
+    if not interleave:
+        return [
+            (round_index, engine_id)
+            for engine_id in normalized
+            for round_index in round_indices
+        ]
+
+    schedule: list[tuple[int, str]] = []
+    for round_index in round_indices:
+        ordered = (
+            normalized
+            if round_index % 2 == 1
+            else tuple(reversed(normalized))
+        )
+        schedule.extend((round_index, engine_id) for engine_id in ordered)
+    return schedule
+
+
+def build_engine_sequence(
+    engine_ids: Sequence[str],
+    *,
+    rounds: int,
+    round_start: int = 1,
+    interleave: bool = False,
+) -> list[str]:
+    return [
+        engine_id
+        for _, engine_id in build_run_schedule(
+            engine_ids,
+            rounds=rounds,
+            round_start=round_start,
+            interleave=interleave,
+        )
+    ]
+
+
+def _parse_engines_arg(value: str) -> tuple[str, ...]:
+    try:
+        return parse_engine_list(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _parse_scenario_rounds_arg(value: str) -> dict[str, int]:
+    try:
+        return parse_scenario_rounds(
+            value, allowed_workloads=PC_WORKLOADS
+        )
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run black-box PC benchmarks with PresentMon and psutil."
@@ -1877,7 +2040,30 @@ def build_argument_parser() -> argparse.ArgumentParser:
         default="configs/pc_targets.json",
         help="PC target configuration file.",
     )
-    parser.add_argument("--engine", required=True, help="Configured engine_id.")
+    engine_group = parser.add_mutually_exclusive_group(required=True)
+    engine_group.add_argument("--engine", help="Configured engine_id.")
+    engine_group.add_argument(
+        "--engines",
+        type=_parse_engines_arg,
+        help="Comma-separated configured engine_ids for multi-engine runs.",
+    )
+    parser.add_argument(
+        "--interleave",
+        action="store_true",
+        help=(
+            "Run engines in listed order on odd rounds and reversed order on "
+            "even rounds."
+        ),
+    )
+    parser.add_argument(
+        "--cooldown-sec",
+        type=float,
+        default=DEFAULT_COOLDOWN_SECONDS,
+        help=(
+            "Seconds to wait between consecutive runs in multi-engine mode "
+            f"(default: {DEFAULT_COOLDOWN_SECONDS:g})."
+        ),
+    )
     parser.add_argument(
         "--workload",
         required=True,
@@ -1889,6 +2075,14 @@ def build_argument_parser() -> argparse.ArgumentParser:
         type=int,
         default=3,
         help="Number of independent rounds to capture.",
+    )
+    parser.add_argument(
+        "--scenario-rounds",
+        type=_parse_scenario_rounds_arg,
+        help=(
+            "Per-workload round overrides, e.g. "
+            "S1=5,S2=5,S3a=3,S3b=3; overrides --rounds for those scenarios."
+        ),
     )
     parser.add_argument(
         "--round-start",
@@ -1927,25 +2121,51 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.rounds < 1:
         print("run_pc_bench failed: --rounds must be >= 1", file=sys.stderr)
         return 2
+    if not math.isfinite(args.cooldown_sec) or args.cooldown_sec < 0.0:
+        print(
+            "run_pc_bench failed: --cooldown-sec must be a finite number >= 0",
+            file=sys.stderr,
+        )
+        return 2
     if args.round_start < 1:
         print(
             "run_pc_bench failed: --round-start must be >= 1",
             file=sys.stderr,
         )
         return 2
+    engine_ids = args.engines if args.engines is not None else (args.engine,)
+    if args.interleave and len(engine_ids) < 2:
+        print(
+            "run_pc_bench failed: --interleave requires --engines with at "
+            "least two engines",
+            file=sys.stderr,
+        )
+        return 2
     try:
         config = load_pc_config(args.config)
-        if args.engine not in config.targets:
-            raise PcBenchError(
-                f"engine {args.engine!r} is not configured; available: "
-                + ", ".join(sorted(config.targets))
-            )
+        for engine_id in engine_ids:
+            if engine_id not in config.targets:
+                raise PcBenchError(
+                    f"engine {engine_id!r} is not configured; available: "
+                    + ", ".join(sorted(config.targets))
+                )
         if args.workload not in config.workloads:
             raise PcBenchError(
                 f"workload {args.workload!r} is not configured"
             )
-        target = config.targets[args.engine]
+        scenario_rounds = args.scenario_rounds or {}
+        unconfigured_scenarios = sorted(
+            set(scenario_rounds) - set(config.workloads)
+        )
+        if unconfigured_scenarios:
+            raise PcBenchError(
+                "--scenario-rounds references unconfigured workload(s): "
+                + ", ".join(unconfigured_scenarios)
+            )
         workload = config.workloads[args.workload]
+        rounds = resolve_round_count(
+            workload.workload_id, args.rounds, scenario_rounds
+        )
         prepare_override = (
             Path(args.prepare_script).resolve()
             if args.prepare_script
@@ -1959,9 +2179,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         prepare_script, workload_script = _ensure_scripts_for_workload(
             workload, prepare_override, workload_override
         )
-        check_runtime_preconditions(
-            config.presentmon_cli_path, target.executable_path
-        )
+        for engine_id in engine_ids:
+            target = config.targets[engine_id]
+            check_runtime_preconditions(
+                config.presentmon_cli_path, target.executable_path
+            )
         presentmon_version = detect_presentmon_version(
             config.presentmon_cli_path
         )
@@ -1974,21 +2196,37 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{config.presentmon_version_pin!r}, detected "
                 f"{presentmon_version!r}"
             )
-        storage = probe_storage(
-            package_path=target.package_path,
-            install_dir=target.install_dir,
-            excluded_directories=target.save_excludes,
+        engine_storage = {
+            engine_id: probe_storage(
+                package_path=config.targets[engine_id].package_path,
+                install_dir=config.targets[engine_id].install_dir,
+                excluded_directories=config.targets[engine_id].save_excludes,
+            )
+            for engine_id in engine_ids
+        }
+        device = collect_pc_metadata(presentmon_version)
+        contexts = {
+            engine_id: RuntimeContext(
+                presentmon_version=presentmon_version,
+                device=device,
+                storage=engine_storage[engine_id],
+            )
+            for engine_id in engine_ids
+        }
+        schedule = build_run_schedule(
+            engine_ids,
+            rounds=rounds,
+            round_start=args.round_start,
+            interleave=args.interleave,
         )
-        context = RuntimeContext(
-            presentmon_version=presentmon_version,
-            device=collect_pc_metadata(presentmon_version),
-            storage=storage,
+        execution_order = (
+            EXECUTION_ORDER_INTERLEAVED if args.interleave else None
         )
+        multi_engine = len(engine_ids) > 1
         output_root = Path(args.output_root).resolve()
         output_root.mkdir(parents=True, exist_ok=True)
-        for round_index in range(
-            args.round_start, args.round_start + args.rounds
-        ):
+        for run_position, (round_index, engine_id) in enumerate(schedule):
+            target = config.targets[engine_id]
             run_dir, summary = _run_single_round(
                 config=config,
                 target=target,
@@ -1998,13 +2236,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 cache_state=args.cache_state,
                 prepare_override=prepare_script,
                 workload_override=workload_script,
-                context=context,
+                context=contexts[engine_id],
+                execution_order=execution_order,
             )
             frame = summary["frame_pacing"]
             print(
                 f"OK {run_dir} | frames={frame['sample_frames']} "
                 f"avg_fps={frame['avg_fps']:.2f}"
             )
+            if (
+                multi_engine
+                and run_position + 1 < len(schedule)
+                and args.cooldown_sec > 0.0
+            ):
+                time.sleep(args.cooldown_sec)
     except (
         OSError,
         ValueError,

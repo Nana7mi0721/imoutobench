@@ -77,6 +77,9 @@ class _CapturingSink:
     def right_click(self) -> None:
         self.inner.right_click()
 
+    def capture_frame(self) -> Any:
+        return self.capture.grab().copy()
+
     def snapshot(self, label: str) -> None:
         frame = self.capture.grab().copy()
         safe = "".join(

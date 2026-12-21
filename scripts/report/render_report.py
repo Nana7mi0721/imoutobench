@@ -55,12 +55,14 @@ ENGINE_LABELS_ZH = {
     "hbox_mv": "HBOX MV",
     "imouto_life_monochrome": "重构版",
     "lwsmf": "LWSMF (Godot C#)",
+    "lwsmf_steam_original": "LWSMF Steam 原版",
 }
 ENGINE_LABELS_EN = {
     "wolf_original": "WOLF Original",
     "hbox_mv": "HBOX MV",
     "imouto_life_monochrome": "Monochrome Candidate",
     "lwsmf": "LWSMF (Godot C#)",
+    "lwsmf_steam_original": "LWSMF Steam Original",
 }
 CJK_FONT_CANDIDATES = (
     "Microsoft YaHei",
@@ -144,7 +146,13 @@ def _metric_median(
         index, platform_group, engine_id, workload_id, metric_path
     )
     value = metric.get("median") if metric is not None else None
-    return float(value) if isinstance(value, (int, float)) else None
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    ):
+        return float(value)
+    return None
 
 
 def _find_metric_median(
@@ -705,6 +713,83 @@ def _raw_metric_cell(
     return _format_range(metric if isinstance(metric, Mapping) else None, digits)
 
 
+def _format_memory_delta(value: float | None) -> str:
+    if value is None or not math.isfinite(value):
+        return "—"
+    return _format_number(value, 1)
+
+
+def _build_runtime_memory_section(
+    aggregates: Sequence[Mapping[str, Any]],
+    baseline_engines: Mapping[str, str],
+) -> list[str]:
+    index = _aggregate_index(aggregates)
+    lines = [
+        "### 4.1.1 运行时内存净增量（观测，不计入总分）",
+        "",
+        (
+            "本表用于剥离引擎冷启动进程基线，直观对比运行时资源驻留增量；"
+            "仅作观测披露，不计入总分。"
+        ),
+        "",
+        (
+            "`S2 净增量 = S2 RAM/PSS 中位数 - S1 RAM/PSS 中位数`；"
+            "`S3b 峰值净增量 = S3b RAM/PSS 峰值 - S1 RAM/PSS 中位数`。"
+        ),
+        "",
+        "| 平台组 | 引擎 | S2 净增量 (MB) | S3b 峰值净增量 (MB) |",
+        "| --- | --- | ---: | ---: |",
+    ]
+    for platform_group, engine_id in _engine_workload_order(
+        aggregates, baseline_engines
+    ):
+        s1_median = _metric_median(
+            index,
+            platform_group,
+            engine_id,
+            "S1",
+            "resources.ram_or_pss_median_mb",
+        )
+        s2_median = _metric_median(
+            index,
+            platform_group,
+            engine_id,
+            "S2",
+            "resources.ram_or_pss_median_mb",
+        )
+        s3b_peak = _metric_median(
+            index,
+            platform_group,
+            engine_id,
+            "S3b",
+            "resources.ram_or_pss_peak_mb",
+        )
+        s2_delta = (
+            s2_median - s1_median
+            if s1_median is not None and s2_median is not None
+            else None
+        )
+        s3b_delta = (
+            s3b_peak - s1_median
+            if s1_median is not None and s3b_peak is not None
+            else None
+        )
+        lines.append(
+            "| "
+            + " | ".join(
+                _markdown_cell(cell)
+                for cell in (
+                    platform_group,
+                    engine_id,
+                    _format_memory_delta(s2_delta),
+                    _format_memory_delta(s3b_delta),
+                )
+            )
+            + " |"
+        )
+    return lines
+
+
 def _build_raw_section(
     aggregates: Sequence[Mapping[str, Any]],
     baseline_engines: Mapping[str, str],
@@ -747,6 +832,8 @@ def _build_raw_section(
             + " |"
         )
 
+    lines.append("")
+    lines.extend(_build_runtime_memory_section(aggregates, baseline_engines))
     lines.extend(
         [
             "",
@@ -788,29 +875,47 @@ def _build_jitter_section(
 ) -> list[str]:
     lines = ["## 5. 抖动告警", ""]
     warnings: list[str] = []
+    observations: list[str] = []
     for aggregate in aggregates:
-        if not aggregate.get("jitter_warning"):
-            continue
-        for item in aggregate.get("jitter_metrics", []):
+        threshold = 100.0 * float(
+            aggregate.get("jitter_threshold", 0.15)
+        )
+        prefix = (
+            f"- `{aggregate['platform_group']}` / "
+            f"`{aggregate['engine_id']}` / `{aggregate['workload_id']}`"
+        )
+
+        def format_item(item: Mapping[str, Any]) -> str:
             ratio = item.get("range_ratio")
-            threshold = 100.0 * float(aggregate["jitter_threshold"])
             if ratio is None:
                 detail = "中位数为 0 且存在非零极差"
-            else:
+            elif (
+                isinstance(ratio, (int, float))
+                and not isinstance(ratio, bool)
+                and math.isfinite(float(ratio))
+            ):
                 detail = f"极差/中位数 = {100.0 * float(ratio):.1f}%"
-            warnings.append(
-                f"- `{aggregate['platform_group']}` / `{aggregate['engine_id']}` / "
-                f"`{aggregate['workload_id']}`：`{item['metric']}`，{detail}"
+            else:
+                detail = "极差/中位数不可用"
+            return (
+                f"{prefix}：`{item.get('metric', '?')}`，{detail}"
                 f"（阈值 {threshold:.0f}%）"
             )
+
+        for item in aggregate.get("jitter_metrics", []):
+            if isinstance(item, Mapping):
+                warnings.append(format_item(item))
+        for item in aggregate.get("observational_jitter_metrics", []):
+            if isinstance(item, Mapping):
+                observations.append(format_item(item))
     if warnings:
         lines.append(
-            "以下项目超过阈值，正式发布前应按规范追加轮次并排查环境噪声："
+            "以下计分指标超过阈值，正式发布前应按规范追加轮次并排查环境噪声："
         )
         lines.append("")
         lines.extend(warnings)
     else:
-        lines.append("未触发超过阈值的抖动告警。")
+        lines.append("未触发计分指标的抖动告警。")
     if jitter_note is not None:
         note = jitter_note.strip()
         if not note:
@@ -821,6 +926,25 @@ def _build_jitter_section(
                 "追加轮次后仍告警的原因说明：",
                 "",
                 note,
+            ]
+        )
+    if observations:
+        lines.extend(
+            [
+                "",
+                "### 5.1 观测尾指标波动附注（不计分，不触发强制加测）",
+                "",
+                (
+                    "以下非计分观测指标超过相对阈值，仅作透明披露，"
+                    "不触发抖动告警或强制加测："
+                ),
+                "",
+                "<details>",
+                "<summary>展开查看非计分观测指标记录</summary>",
+                "",
+                *observations,
+                "",
+                "</details>",
             ]
         )
     return lines

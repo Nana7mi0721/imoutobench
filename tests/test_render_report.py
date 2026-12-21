@@ -7,6 +7,7 @@ from pathlib import Path
 import matplotlib.image as mpimg
 
 from scripts.report.render_report import (
+    _build_runtime_memory_section,
     _engine_label,
     _engine_workload_order,
     render_report,
@@ -94,7 +95,7 @@ def test_render_report_end_to_end_for_pc_and_android(tmp_path: Path) -> None:
         "## 8. D6 重构版内部微基准"
     )
     assert "`frame_pacing.p99_frame_ms`" in markdown
-    assert "计分引擎：`v2.0`" in markdown
+    assert "计分引擎：`v2.1`" in markdown
     assert "阻尼幂律相对分（单项 `[25, 400]` 对称封顶）" in markdown
     assert "1000 分封顶" not in markdown
     assert "ratio_deficit" in markdown
@@ -129,15 +130,90 @@ def test_render_report_end_to_end_for_pc_and_android(tmp_path: Path) -> None:
     assert str(tmp_path) not in markdown
     assert tmp_path.as_posix() not in markdown
 
+    memory_section = markdown.split(
+        "### 4.1.1 运行时内存净增量", 1
+    )[1].split("### 4.2 延迟与功耗温控", 1)[0]
+    assert "剥离引擎冷启动进程基线" in memory_section
+    assert "| pc | wolf_original | 45.0 | 150.0 |" in memory_section
+    assert (
+        "| pc | imouto_life_monochrome | 15.0 | 100.0 |"
+        in memory_section
+    )
+    assert "| android | hbox_mv | 70.0 | 310.0 |" in memory_section
+    assert (
+        "| android | imouto_life_monochrome | 25.0 | 140.0 |"
+        in memory_section
+    )
+    assert "None" not in memory_section
+    assert "NaN" not in memory_section
+    assert "nan" not in memory_section
+
     image_links = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", markdown)
     assert len(image_links) == 4
     for link in image_links:
         assert (rendered.report_path.parent / link).is_file()
 
 
+def test_render_report_keeps_observational_jitter_out_of_gate_section(
+    tmp_path: Path,
+) -> None:
+    raw_root = tmp_path / "observational_raw"
+    write_sample_raw_data(raw_root, inject_jitter=False)
+    for round_index, value in enumerate([0.0, 0.03, 0.0], start=1):
+        summary_path = (
+            raw_root
+            / f"sample_pc_imouto_life_monochrome_S2_r{round_index}"
+            / "summary_metrics.json"
+        )
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        summary["frame_pacing"]["jank_gt_33_33ms_pct"] = value
+        summary_path.write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    rendered = render_report(raw_root, tmp_path / "observational_report")
+    markdown = rendered.report_path.read_text(encoding="utf-8")
+    main_section, observational_section = markdown.split(
+        "## 5. 抖动告警", 1
+    )[1].split("### 5.1", 1)
+
+    assert "未触发计分指标的抖动告警" in main_section
+    assert "frame_pacing.jank_gt_33_33ms_pct" not in main_section
+    assert "观测尾指标波动附注" in observational_section
+    assert "不触发强制加测" in observational_section
+    assert "frame_pacing.jank_gt_33_33ms_pct" in observational_section
+    assert "中位数为 0 且存在非零极差" in observational_section
+
+
+def test_runtime_memory_section_handles_missing_metrics() -> None:
+    lines = _build_runtime_memory_section(
+        [
+            {
+                "platform_group": "pc",
+                "engine_id": "wolf_original",
+                "workload_id": "S1",
+                "metrics": {},
+            }
+        ],
+        {"pc": "wolf_original"},
+    )
+    text = "\n".join(lines)
+
+    assert "运行时内存净增量" in text
+    assert "| pc | wolf_original | — | — |" in text
+    assert "None" not in text
+    assert "NaN" not in text
+
+
 def test_render_report_engine_labels_and_sort_order_include_lwsmf() -> None:
     assert _engine_label("lwsmf", True) == "LWSMF (Godot C#)"
     assert _engine_label("lwsmf", False) == "LWSMF (Godot C#)"
+    assert _engine_label("lwsmf_steam_original", True) == "LWSMF Steam 原版"
+    assert (
+        _engine_label("lwsmf_steam_original", False)
+        == "LWSMF Steam Original"
+    )
 
     aggregates = [
         {"platform_group": "pc", "engine_id": engine}
@@ -169,6 +245,20 @@ def test_render_report_engine_labels_and_sort_order_include_lwsmf() -> None:
         ("android", "imouto_life_monochrome"),
         ("android", "lwsmf"),
         ("android", "other_engine"),
+    ]
+
+    lwsmf_order = _engine_workload_order(
+        [
+            {"platform_group": "pc", "engine_id": "other_engine"},
+            {"platform_group": "pc", "engine_id": "lwsmf"},
+            {"platform_group": "pc", "engine_id": "lwsmf_steam_original"},
+        ],
+        {"pc": "lwsmf_steam_original"},
+    )
+    assert lwsmf_order == [
+        ("pc", "lwsmf_steam_original"),
+        ("pc", "lwsmf"),
+        ("pc", "other_engine"),
     ]
 
 

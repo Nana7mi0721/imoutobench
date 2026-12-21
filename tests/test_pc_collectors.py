@@ -24,16 +24,22 @@ from scripts.pc.run_pc_bench import (
     PRESENTMON_EXIT_GRACE_SECONDS,
     PRESENTMON_STARTUP_WAIT_SECONDS,
     PRESENTMON_TIMED_STOP_MARGIN_SECONDS,
+    PC_WORKLOADS,
     PcBenchError,
     PcTarget,
     PreflightError,
     _ensure_scripts_for_workload,
     _load_target,
     _presentmon_timed_duration,
+    build_engine_sequence,
+    build_run_schedule,
     check_runtime_preconditions,
     load_pc_config,
+    parse_engine_list,
     parse_args,
+    parse_scenario_rounds,
     parse_typeperf_vram_csv,
+    resolve_round_count,
     target_environment,
 )
 from scripts.pc.storage_probe import MB_DIVISOR, probe_storage
@@ -339,6 +345,7 @@ def test_example_pc_config_and_argument_parser() -> None:
         "wolf_original",
         "imouto_life_monochrome",
         "lwsmf",
+        "lwsmf_steam_original",
     }
     assert config.window_width == 1024
     assert config.window_height == 576
@@ -367,13 +374,37 @@ def test_example_pc_config_and_argument_parser() -> None:
     for workload_id, reference_name in expected_references.items():
         override = lwsmf.d2_reference_overrides[workload_id]
         assert override.reference_image.name == reference_name
-        assert override.roi == ilm.d2_reference_overrides[workload_id].roi
+        if workload_id in {"S2", "S3a"}:
+            assert override.roi == Roi(x=650, y=180, width=300, height=300)
+        else:
+            assert override.roi == ilm.d2_reference_overrides[workload_id].roi
         assert override.mse_threshold == pytest.approx(
             ilm.d2_reference_overrides[workload_id].mse_threshold
         )
         assert override.ssim_threshold == pytest.approx(
             ilm.d2_reference_overrides[workload_id].ssim_threshold
         )
+
+    steam_original = config.targets["lwsmf_steam_original"]
+    assert steam_original.display_name == "LWSMF Steam original"
+    assert steam_original.executable_path.name == "Game.exe"
+    assert steam_original.process_name == "Game.exe"
+    assert steam_original.package_path is None
+    assert steam_original.env == {}
+    assert steam_original.save_excludes == ("Save",)
+    steam_references = {
+        "S1": "lwsmf_steam_title.png",
+        "S2": "lwsmf_steam_bedroom.png",
+        "S3a": "lwsmf_steam_bedroom.png",
+        "S3b": "lwsmf_steam_night_ui.png",
+    }
+    for workload_id, reference_name in steam_references.items():
+        override = steam_original.d2_reference_overrides[workload_id]
+        assert override.reference_image.name == reference_name
+        if workload_id in {"S2", "S3a"}:
+            assert override.roi == Roi(x=650, y=180, width=300, height=300)
+        else:
+            assert override.roi == ilm.d2_reference_overrides[workload_id].roi
 
     args = parse_args(
         [
@@ -603,3 +634,248 @@ def test_typeperf_vram_parser_filters_pids_and_trim_window(
         duration_seconds=4.0,
     )
     assert median_mb == pytest.approx(5.0)
+
+
+def test_pc_engine_interleave_and_scenario_round_parsing() -> None:
+    args = parse_args(
+        [
+            "--engines",
+            "A,B",
+            "--interleave",
+            "--workload",
+            "S1",
+            "--rounds",
+            "4",
+            "--scenario-rounds",
+            "S1=5,S2=5,S3a=3,S3b=3",
+        ]
+    )
+    assert args.engine is None
+    assert args.engines == ("A", "B")
+    assert args.interleave is True
+    assert args.cooldown_sec == pytest.approx(5.0)
+    assert args.scenario_rounds == {
+        "S1": 5,
+        "S2": 5,
+        "S3a": 3,
+        "S3b": 3,
+    }
+    assert build_engine_sequence(
+        args.engines,
+        rounds=4,
+        round_start=1,
+        interleave=True,
+    ) == ["A", "B", "B", "A", "A", "B", "B", "A"]
+    assert build_engine_sequence(
+        args.engines,
+        rounds=2,
+        round_start=2,
+        interleave=True,
+    ) == ["B", "A", "A", "B"]
+    assert build_run_schedule(
+        args.engines,
+        rounds=2,
+        interleave=False,
+    ) == [(1, "A"), (2, "A"), (1, "B"), (2, "B")]
+    assert resolve_round_count("S1", 4, args.scenario_rounds) == 5
+    assert resolve_round_count("S3a", 4, args.scenario_rounds) == 3
+    assert resolve_round_count("S2", 4, {"S1": 5}) == 4
+
+    legacy = parse_args(
+        [
+            "--engine",
+            "A",
+            "--workload",
+            "S1",
+            "--rounds",
+            "3",
+        ]
+    )
+    assert legacy.engine == "A"
+    assert legacy.engines is None
+    assert legacy.interleave is False
+    assert legacy.scenario_rounds is None
+    assert legacy.cooldown_sec == pytest.approx(5.0)
+
+
+def test_pc_engine_and_scenario_round_arguments_are_strict() -> None:
+    assert parse_engine_list("A, B") == ("A", "B")
+    assert parse_scenario_rounds(
+        "S1=5, S2=5, S3a=3, S3b=3",
+        allowed_workloads=PC_WORKLOADS,
+    ) == {"S1": 5, "S2": 5, "S3a": 3, "S3b": 3}
+
+    with pytest.raises(ValueError):
+        parse_engine_list("A")
+    with pytest.raises(ValueError):
+        parse_engine_list("A,A")
+    with pytest.raises(ValueError):
+        parse_engine_list("A,")
+    with pytest.raises(ValueError):
+        parse_scenario_rounds("S1=0", allowed_workloads=PC_WORKLOADS)
+    with pytest.raises(ValueError):
+        parse_scenario_rounds("S4=3", allowed_workloads=PC_WORKLOADS)
+    with pytest.raises(ValueError):
+        parse_scenario_rounds("S1=5,S1=3", allowed_workloads=PC_WORKLOADS)
+    with pytest.raises(ValueError):
+        parse_scenario_rounds("S1=5,", allowed_workloads=PC_WORKLOADS)
+
+    with pytest.raises(SystemExit):
+        parse_args(
+            [
+                "--engine",
+                "A",
+                "--engines",
+                "A,B",
+                "--workload",
+                "S1",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        parse_args(["--engines", "A", "--workload", "S1"])
+    for bad_scenarios in ("S1=0", "S4=3", "S1=abc", "S1=5,", "S1=5=2"):
+        with pytest.raises(SystemExit):
+            parse_args(
+                [
+                    "--engine",
+                    "A",
+                    "--workload",
+                    "S1",
+                    "--scenario-rounds",
+                    bad_scenarios,
+                ]
+            )
+
+
+def test_pc_main_interleaved_schedule_and_legacy_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as runner
+
+    calls: list[dict] = []
+    sleeps: list[float] = []
+    targets = {
+        engine_id: SimpleNamespace(
+            engine_id=engine_id,
+            executable_path=tmp_path / f"{engine_id}.exe",
+            package_path=None,
+            install_dir=tmp_path / engine_id,
+            save_excludes=(),
+        )
+        for engine_id in ("A", "B")
+    }
+    config = SimpleNamespace(
+        targets=targets,
+        workloads={"S1": SimpleNamespace(workload_id="S1")},
+        presentmon_cli_path=tmp_path / "PresentMon.exe",
+        presentmon_version_pin=None,
+    )
+
+    monkeypatch.setattr(runner, "load_pc_config", lambda _: config)
+    monkeypatch.setattr(
+        runner,
+        "_ensure_scripts_for_workload",
+        lambda *args, **kwargs: (None, None),
+    )
+    monkeypatch.setattr(
+        runner, "check_runtime_preconditions", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        runner, "detect_presentmon_version", lambda *args: "2.6.1"
+    )
+    monkeypatch.setattr(
+        runner,
+        "probe_storage",
+        lambda **kwargs: SimpleNamespace(summary_fields=lambda: {}),
+    )
+    monkeypatch.setattr(
+        runner, "collect_pc_metadata", lambda *args: {"model": "test"}
+    )
+    monkeypatch.setattr(
+        runner.time, "sleep", lambda seconds: sleeps.append(seconds)
+    )
+
+    def fake_run_single_round(**kwargs: object):
+        calls.append(kwargs)
+        return (
+            tmp_path / "run",
+            {"frame_pacing": {"sample_frames": 10, "avg_fps": 60.0}},
+        )
+
+    monkeypatch.setattr(runner, "_run_single_round", fake_run_single_round)
+    common = [
+        "--config",
+        str(tmp_path / "pc_targets.json"),
+        "--workload",
+        "S1",
+        "--output-root",
+        str(tmp_path / "raw_data"),
+    ]
+
+    assert (
+        runner.main(
+            common
+            + [
+                "--engines",
+                "A,B",
+                "--interleave",
+                "--rounds",
+                "1",
+                "--scenario-rounds",
+                "S1=2",
+                "--cooldown-sec",
+                "0.25",
+            ]
+        )
+        == 0
+    )
+    assert [
+        (call["round_index"], call["target"].engine_id) for call in calls
+    ] == [(1, "A"), (1, "B"), (2, "B"), (2, "A")]
+    assert all(
+        call["execution_order"] == "interleaved_abba" for call in calls
+    )
+    assert sleeps == [0.25, 0.25, 0.25]
+
+    calls.clear()
+    sleeps.clear()
+    assert (
+        runner.main(
+            common + ["--engine", "A", "--rounds", "2"]
+        )
+        == 0
+    )
+    assert [
+        (call["round_index"], call["target"].engine_id) for call in calls
+    ] == [(1, "A"), (2, "A")]
+    assert all(call["execution_order"] is None for call in calls)
+    assert sleeps == []
+
+    assert (
+        runner.main(
+            [
+                "--engine",
+                "A",
+                "--workload",
+                "S1",
+                "--interleave",
+            ]
+        )
+        == 2
+    )
+    assert (
+        runner.main(
+            [
+                "--engines",
+                "A,B",
+                "--workload",
+                "S1",
+                "--cooldown-sec",
+                "-1",
+            ]
+        )
+        == 2
+    )

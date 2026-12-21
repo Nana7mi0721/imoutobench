@@ -1,10 +1,23 @@
 {
   "suite": "ImoutoBench",
   "spec_version": "1.1",
-  "scoring_version": "2.0",
+  "scoring_version": "2.1",
   "score_floor": 25.0,
   "score_cap": 400.0,
   "jitter_threshold": 0.15,
+  "jitter_abs_deadbands": {
+    "frame_pacing.avg_fps": 0.5,
+    "frame_pacing.low_1pct_fps": 0.8,
+    "frame_pacing.p99_frame_ms": 0.3,
+    "latency_ms.cold_start_tti": 15.0,
+    "latency_ms.save_load": 10.0,
+    "latency_ms.night_ui_open": 8.0,
+    "resources.ram_or_pss_median_mb": 8.0,
+    "resources.ram_or_pss_peak_mb": 10.0,
+    "resources.cpu_avg_pct": 0.15,
+    "power_thermal.net_power_mw": 40.0,
+    "power_thermal.temp_delta_c": 0.5
+  },
   "baseline_engines": {
     "pc": "wolf_original",
     "android": "hbox_mv"
@@ -140,7 +153,7 @@
               "metric": "resources.cpu_avg_pct",
               "direction": "lower",
               "mode": "damped_lower",
-              "delta": 0.25,
+              "delta": 0.5,
               "gamma": 0.7
             }
           ]

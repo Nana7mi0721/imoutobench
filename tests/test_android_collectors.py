@@ -20,6 +20,7 @@ from scripts.android.battery_probe import (
 )
 from scripts.android.adb_client import AdbError
 from scripts.android.config import (
+    ANDROID_WORKLOADS,
     AndroidWorkload,
     AndroidTarget,
     D2Settings,
@@ -63,14 +64,19 @@ from scripts.android.run_android_bench import (
     _resolve_idle_power_duration,
     _resolve_d2_settings,
     build_adb_screenrecord_command,
+    build_engine_sequence,
+    build_run_schedule,
     build_scrcpy_command,
     parse_diskstats_package_sizes,
+    parse_engine_list,
     parse_am_start_output,
     parse_args as parse_android_bench_args,
     parse_du_kb,
     parse_package_storage_stats,
     parse_pm_paths,
+    parse_scenario_rounds,
     probe_android_storage,
+    resolve_round_count,
     validate_collection_environment,
 )
 from scripts.android.sf_latency_parser import (
@@ -1085,3 +1091,328 @@ def test_late_fps_ratio_uses_halves_for_300s_window() -> None:
         (0.0, 300_000.0),
         (600_000.0, 900_000.0),
     ]
+
+
+def test_android_engine_interleave_and_scenario_round_parsing() -> None:
+    args = parse_android_bench_args(
+        [
+            "--engines",
+            "A,B",
+            "--interleave",
+            "--workload",
+            "S1",
+            "--rounds",
+            "4",
+            "--scenario-rounds",
+            "S1=5,S2=5,S3a=3,S3b=3,S4=2",
+        ]
+    )
+    assert args.engine is None
+    assert args.engines == ("A", "B")
+    assert args.interleave is True
+    assert args.cooldown_sec == pytest.approx(5.0)
+    assert args.scenario_rounds == {
+        "S1": 5,
+        "S2": 5,
+        "S3a": 3,
+        "S3b": 3,
+        "S4": 2,
+    }
+    assert build_engine_sequence(
+        args.engines,
+        rounds=4,
+        round_start=1,
+        interleave=True,
+    ) == ["A", "B", "B", "A", "A", "B", "B", "A"]
+    assert build_engine_sequence(
+        args.engines,
+        rounds=2,
+        round_start=2,
+        interleave=True,
+    ) == ["B", "A", "A", "B"]
+    assert build_run_schedule(
+        args.engines,
+        rounds=2,
+        interleave=False,
+    ) == [(1, "A"), (2, "A"), (1, "B"), (2, "B")]
+    assert resolve_round_count("S1", 4, args.scenario_rounds) == 5
+    assert resolve_round_count("S4", 4, args.scenario_rounds) == 2
+    assert resolve_round_count("S3a", 4, {"S1": 5}) == 4
+    assert parse_scenario_rounds(
+        "S4=2", allowed_workloads=ANDROID_WORKLOADS
+    ) == {"S4": 2}
+
+    legacy = parse_android_bench_args(
+        [
+            "--engine",
+            "A",
+            "--workload",
+            "S1",
+            "--rounds",
+            "3",
+        ]
+    )
+    assert legacy.engine == "A"
+    assert legacy.engines is None
+    assert legacy.interleave is False
+    assert legacy.scenario_rounds is None
+    assert legacy.cooldown_sec == pytest.approx(5.0)
+
+
+def test_android_engine_and_scenario_round_arguments_are_strict() -> None:
+    assert parse_engine_list("A, B") == ("A", "B")
+    with pytest.raises(ValueError):
+        parse_engine_list("A")
+    with pytest.raises(ValueError):
+        parse_engine_list("A,A")
+    with pytest.raises(ValueError):
+        parse_scenario_rounds("S1=0", allowed_workloads=ANDROID_WORKLOADS)
+    with pytest.raises(ValueError):
+        parse_scenario_rounds("S9=2", allowed_workloads=ANDROID_WORKLOADS)
+
+    with pytest.raises(SystemExit):
+        parse_android_bench_args(
+            [
+                "--engine",
+                "A",
+                "--engines",
+                "A,B",
+                "--workload",
+                "S1",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        parse_android_bench_args(["--engines", "A", "--workload", "S1"])
+    for bad_scenarios in ("S1=0", "S9=2", "S1=abc", "S1=5,", "S1=5=2"):
+        with pytest.raises(SystemExit):
+            parse_android_bench_args(
+                [
+                    "--engine",
+                    "A",
+                    "--workload",
+                    "S1",
+                    "--scenario-rounds",
+                    bad_scenarios,
+                ]
+            )
+
+
+def test_android_main_interleaved_schedule_and_legacy_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    run_calls: list[dict] = []
+    sleeps: list[float] = []
+    screen_timeout_calls: list[tuple[str, int]] = []
+    force_stop_calls: list[str] = []
+    targets = {
+        engine_id: AndroidTarget(
+            engine_id=engine_id,
+            display_name=engine_id,
+            engine_version="1",
+            package_name=f"com.example.{engine_id.lower()}",
+            main_activity=".MainActivity",
+            surfaceflinger_layer=f"layer-{engine_id}",
+            wireless_adb_address="192.0.2.1:5555",
+        )
+        for engine_id in ("A", "B")
+    }
+    workload = AndroidWorkload(
+        workload_id="S1",
+        save_entry="none",
+        sample_seconds=30.0,
+        capture_seconds=36.0,
+        prepare_script=None,
+        workload_script=None,
+        pre_advance_script=None,
+        d2=None,
+    )
+    config = SimpleNamespace(
+        targets=targets,
+        workloads={"S1": workload},
+        adb_path="adb",
+        battery_sysfs_root="/sys/class/power_supply",
+        capture_backend="adb",
+    )
+
+    class FakeAdbClient:
+        def __init__(
+            self, adb_path: str, *, serial: str | None = None
+        ) -> None:
+            self.adb_path = adb_path
+            self.serial = serial
+
+        def ensure_ready(self, serial: str) -> None:
+            self.ready_serial = serial
+
+        def shell(
+            self, args: Sequence[str], **kwargs: object
+        ) -> str:
+            return ""
+
+    monkeypatch.setattr(
+        android_runner, "load_android_config", lambda _: config
+    )
+    monkeypatch.setattr(
+        android_runner,
+        "_ensure_script_for_workload",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(android_runner, "AdbClient", FakeAdbClient)
+
+    def fake_screen_timeout(
+        client: object, selected: AndroidWorkload, rounds: int
+    ) -> tuple[str | None, int | None]:
+        screen_timeout_calls.append((selected.workload_id, rounds))
+        return None, None
+
+    monkeypatch.setattr(
+        android_runner, "_prepare_screen_timeout", fake_screen_timeout
+    )
+    monkeypatch.setattr(
+        android_runner, "parse_package_uid", lambda payload: 1000
+    )
+    monkeypatch.setattr(
+        android_runner,
+        "probe_android_storage",
+        lambda client, package: SimpleNamespace(warning=None),
+    )
+
+    def fake_force_stop(client: object, target: AndroidTarget) -> None:
+        force_stop_calls.append(target.engine_id)
+
+    monkeypatch.setattr(android_runner, "_force_stop_app", fake_force_stop)
+    monkeypatch.setattr(
+        android_runner, "launch_app", lambda client, target: None
+    )
+
+    def fake_ready_environment(
+        client: object,
+        selected_config: object,
+        target: AndroidTarget,
+    ) -> dict:
+        return {
+            "device": {"model": "Test Phone"},
+            "android": {
+                "logical_cpu_count": 8,
+                "target_package": target.package_name,
+            },
+            "surfaceflinger": {
+                "configured_layer_valid": True,
+                "recommended_selector": target.surfaceflinger_layer,
+            },
+        }
+
+    monkeypatch.setattr(
+        android_runner, "_collect_ready_environment", fake_ready_environment
+    )
+    monkeypatch.setattr(
+        android_runner,
+        "validate_collection_environment",
+        lambda *args, **kwargs: android_runner.EnvironmentGateResult(
+            warnings=(), deviations={}
+        ),
+    )
+    monkeypatch.setattr(
+        android_runner.time,
+        "sleep",
+        lambda seconds: sleeps.append(seconds),
+    )
+
+    def fake_run_single_round(**kwargs: object):
+        run_calls.append(kwargs)
+        return (
+            tmp_path / "run",
+            {"frame_pacing": {"sample_frames": 10, "avg_fps": 60.0}},
+        )
+
+    monkeypatch.setattr(
+        android_runner, "_run_single_round", fake_run_single_round
+    )
+    common = [
+        "--config",
+        str(tmp_path / "android_targets.json"),
+        "--workload",
+        "S1",
+        "--output-root",
+        str(tmp_path / "raw_data"),
+    ]
+
+    assert (
+        android_runner.main(
+            common
+            + [
+                "--engines",
+                "A,B",
+                "--interleave",
+                "--rounds",
+                "1",
+                "--scenario-rounds",
+                "S1=2",
+                "--cooldown-sec",
+                "0.1",
+            ]
+        )
+        == 0
+    )
+    assert screen_timeout_calls == [("S1", 4)]
+    assert [
+        (call["round_index"], call["target"].engine_id) for call in run_calls
+    ] == [(1, "A"), (1, "B"), (2, "B"), (2, "A")]
+    assert all(
+        call["execution_order"] == "interleaved_abba" for call in run_calls
+    )
+    assert all(
+        call["environment"]["android"]["target_package"]
+        == call["target"].package_name
+        for call in run_calls
+    )
+    assert force_stop_calls[-3:] == ["A", "B", "B"]
+    assert [
+        seconds for seconds in sleeps if abs(seconds - 0.1) < 1e-9
+    ] == [0.1, 0.1, 0.1]
+
+    run_calls.clear()
+    sleeps.clear()
+    screen_timeout_calls.clear()
+    assert (
+        android_runner.main(
+            common + ["--engine", "A", "--rounds", "2"]
+        )
+        == 0
+    )
+    assert [
+        (call["round_index"], call["target"].engine_id) for call in run_calls
+    ] == [(1, "A"), (2, "A")]
+    assert all(call["execution_order"] is None for call in run_calls)
+    assert all(
+        abs(seconds - 0.1) >= 1e-9 for seconds in sleeps
+    )
+
+    assert (
+        android_runner.main(
+            [
+                "--engine",
+                "A",
+                "--workload",
+                "S1",
+                "--interleave",
+            ]
+        )
+        == 2
+    )
+    assert (
+        android_runner.main(
+            [
+                "--engines",
+                "A,B",
+                "--workload",
+                "S1",
+                "--cooldown-sec",
+                "nan",
+            ]
+        )
+        == 2
+    )

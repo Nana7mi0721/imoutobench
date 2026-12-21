@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
@@ -8,6 +9,8 @@ import pytest
 from scripts.report.aggregate import (
     AggregateBundle,
     DEFAULT_WEIGHTS_PATH,
+    RunRecord,
+    aggregate_directory,
     aggregate_records,
     build_aggregate_payload,
     calculate_metric_score,
@@ -15,6 +18,7 @@ from scripts.report.aggregate import (
     geometric_mean,
     load_runs,
     load_scoring_config,
+    scored_metrics_by_group_scenario,
     weighted_geometric_mean,
 )
 from tests.sample_factory import (
@@ -63,6 +67,182 @@ def test_range_over_15_percent_sets_jitter_warning(sample_runs) -> None:
     assert "frame_pacing.p99_frame_ms" in {
         item["metric"] for item in target["jitter_metrics"]
     }
+
+
+def _runs_with_metric(
+    metric_path: str, values: list[float]
+) -> list[RunRecord]:
+    section_name, metric_name = metric_path.split(".", 1)
+    return [
+        RunRecord(
+            run_dir=Path(f"run_{index}"),
+            meta={
+                "run_id": f"unit_r{index}",
+                "platform_group": "pc",
+                "engine_id": "wolf_original",
+                "workload_id": "S2",
+            },
+            summary={section_name: {metric_name: value}},
+        )
+        for index, value in enumerate(values, start=1)
+    ]
+
+
+def test_observational_jank_does_not_trigger_jitter_gate() -> None:
+    aggregates = aggregate_records(
+        _runs_with_metric(
+            "frame_pacing.jank_gt_33_33ms_pct", [0.0, 0.03, 0.0]
+        ),
+        jitter_threshold=0.15,
+        scored_metrics_by_group_scenario={
+            ("pc", "S2"): {"frame_pacing.p99_frame_ms"},
+        },
+        jitter_abs_deadbands={},
+    )
+    target = aggregates[0]
+
+    assert target["jitter_warning"] is False
+    assert target["jitter_metrics"] == []
+    assert target["observational_jitter_metrics"] == [
+        {
+            "metric": "frame_pacing.jank_gt_33_33ms_pct",
+            "range_ratio": None,
+        }
+    ]
+
+
+def test_jitter_abs_deadband_suppresses_small_absolute_spread() -> None:
+    in_deadband = aggregate_records(
+        _runs_with_metric(
+            "frame_pacing.avg_fps", [60.00, 60.02, 60.05]
+        ),
+        jitter_threshold=0.15,
+        scored_metrics_by_group_scenario={
+            ("pc", "S2"): {"frame_pacing.avg_fps"},
+        },
+        jitter_abs_deadbands={"frame_pacing.avg_fps": 0.5},
+    )[0]
+    assert in_deadband["jitter_warning"] is False
+    assert in_deadband["jitter_metrics"] == []
+    assert in_deadband["observational_jitter_metrics"] == []
+
+    records = _runs_with_metric("latency_ms.save_load", [1.0, 1.0, 1.3])
+    without_deadband = aggregate_records(records, jitter_threshold=0.15)[0]
+    assert without_deadband["jitter_warning"] is True
+    assert without_deadband["metrics"]["latency_ms.save_load"][
+        "range_ratio"
+    ] == pytest.approx(0.3)
+
+    with_deadband = aggregate_records(
+        records,
+        jitter_threshold=0.15,
+        jitter_abs_deadbands={"latency_ms.save_load": 10.0},
+    )[0]
+    assert with_deadband["jitter_warning"] is False
+
+
+def test_scored_metric_past_deadband_and_threshold_still_warns(
+    sample_runs,
+) -> None:
+    config = load_scoring_config(DEFAULT_WEIGHTS_PATH)
+    aggregates = aggregate_records(
+        sample_runs,
+        jitter_threshold=float(config["jitter_threshold"]),
+        scored_metrics_by_group_scenario=scored_metrics_by_group_scenario(
+            config
+        ),
+        jitter_abs_deadbands=config["jitter_abs_deadbands"],
+    )
+    target = next(
+        item
+        for item in aggregates
+        if item["platform_group"] == "pc"
+        and item["engine_id"] == "imouto_life_monochrome"
+        and item["workload_id"] == "S3a"
+    )
+    assert target["jitter_warning"] is True
+    assert "frame_pacing.p99_frame_ms" in {
+        item["metric"] for item in target["jitter_metrics"]
+    }
+
+
+def test_aggregate_directory_applies_config_jitter_gate(tmp_path: Path) -> None:
+    raw_root = tmp_path / "raw"
+    write_sample_raw_data(raw_root, inject_jitter=False)
+    for round_index, value in enumerate([0.0, 0.03, 0.0], start=1):
+        summary_path = (
+            raw_root
+            / (
+                "sample_pc_imouto_life_monochrome_S2_"
+                f"r{round_index}"
+            )
+            / "summary_metrics.json"
+        )
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        summary["frame_pacing"]["jank_gt_33_33ms_pct"] = value
+        summary_path.write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    bundle = aggregate_directory(raw_root, DEFAULT_WEIGHTS_PATH)
+    target = next(
+        item
+        for item in bundle.aggregates
+        if item["platform_group"] == "pc"
+        and item["engine_id"] == "imouto_life_monochrome"
+        and item["workload_id"] == "S2"
+    )
+    assert target["jitter_warning"] is False
+    assert target["jitter_metrics"] == []
+    assert [item["metric"] for item in target["observational_jitter_metrics"]] == [
+        "frame_pacing.jank_gt_33_33ms_pct"
+    ]
+
+
+def test_v21_scoring_config_deadbands_and_pc_cpu_delta() -> None:
+    config = load_scoring_config(DEFAULT_WEIGHTS_PATH)
+
+    assert config["spec_version"] == "1.1"
+    assert config["scoring_version"] == "2.1"
+    deadbands = config["jitter_abs_deadbands"]
+    assert deadbands["frame_pacing.avg_fps"] == pytest.approx(0.5)
+    assert deadbands["frame_pacing.low_1pct_fps"] == pytest.approx(0.8)
+    assert deadbands["latency_ms.cold_start_tti"] == pytest.approx(15.0)
+    assert deadbands["resources.ram_or_pss_median_mb"] == pytest.approx(8.0)
+    assert deadbands["resources.cpu_avg_pct"] == pytest.approx(0.15)
+    assert deadbands["power_thermal.net_power_mw"] == pytest.approx(40.0)
+
+    pc_metrics = {
+        metric["id"]: metric
+        for subscore in config["groups"]["pc"]["subscores"].values()
+        for metric in subscore["metrics"]
+    }
+    cpu_metric = pc_metrics["s3b_cpu_avg_pct"]
+    assert cpu_metric["delta"] == pytest.approx(0.5)
+    assert cpu_metric["gamma"] == pytest.approx(0.7)
+
+    scored = scored_metrics_by_group_scenario(config)
+    assert "frame_pacing.avg_fps" in scored[("pc", "S3a")]
+    assert "frame_pacing.p99_frame_ms" in scored[("pc", "S3a")]
+    assert "resources.ram_or_pss_median_mb" not in scored[("pc", "S3a")]
+
+    calibrated = calculate_metric_score(
+        1.5,
+        0.4,
+        mode="damped_lower",
+        delta=0.5,
+        gamma=0.7,
+    )
+    noisy = calculate_metric_score(
+        1.5,
+        0.43,
+        mode="damped_lower",
+        delta=0.5,
+        gamma=0.7,
+    )
+    assert calibrated.raw_score == pytest.approx(174.88, abs=0.02)
+    assert noisy.raw_score == pytest.approx(170.92, abs=0.02)
 
 
 def test_stable_sample_has_no_jitter_warning(tmp_path: Path) -> None:
@@ -328,7 +508,7 @@ def test_aggregate_payload_carries_collection_and_scoring_versions(
     )
 
     assert payload["spec_version"] == "1.1"
-    assert payload["scoring_version"] == "2.0"
+    assert payload["scoring_version"] == "2.1"
     assert all(score["score_floor"] == 25.0 for score in payload["scores"])
     assert all(score["score_cap"] == 400.0 for score in payload["scores"])
 
@@ -346,8 +526,8 @@ def test_end_to_end_scores_are_computed_for_both_platforms(sample_runs) -> None:
     assert by_group["android"]["baseline_engine_id"] == "hbox_mv"
     assert by_group["pc"]["overall_score"] > 100.0
     assert by_group["android"]["overall_score"] > 100.0
-    assert by_group["pc"]["scoring_version"] == "2.0"
-    assert by_group["android"]["scoring_version"] == "2.0"
+    assert by_group["pc"]["scoring_version"] == "2.1"
+    assert by_group["android"]["scoring_version"] == "2.1"
     assert set(by_group["pc"]["subscores"]) == {
         "load",
         "smoothness",
@@ -358,4 +538,26 @@ def test_end_to_end_scores_are_computed_for_both_platforms(sample_runs) -> None:
         "smoothness",
         "efficiency",
         "power_thermal",
+    }
+
+
+def test_lwsmf_scoring_config_compares_candidate_to_steam_original() -> None:
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "configs"
+        / "scoring_weights_lwsmf.json"
+    )
+    config = load_scoring_config(path)
+
+    assert config["spec_version"] == "1.1"
+    assert config["scoring_version"] == "2.1"
+    assert config["candidate_engine_id"] == "lwsmf"
+    assert config["baseline_engines"] == {
+        "pc": "lwsmf_steam_original",
+    }
+    assert set(config["groups"]) == {"pc"}
+    assert set(config["groups"]["pc"]["subscores"]) == {
+        "load",
+        "smoothness",
+        "efficiency",
     }
