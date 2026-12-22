@@ -32,6 +32,8 @@ class NumberRule:
     maximum: float | None = None
     nullable: bool = True
     integer: bool = False
+    required: bool = True
+    exclusive_minimum: bool = False
 
 
 SUMMARY_SECTION_RULES: dict[str, dict[str, NumberRule]] = {
@@ -53,6 +55,18 @@ SUMMARY_SECTION_RULES: dict[str, dict[str, NumberRule]] = {
         "max_frame_ms": NumberRule(minimum=0.0),
         "jank_gt_16_67ms_pct": NumberRule(minimum=0.0, maximum=100.0),
         "jank_gt_33_33ms_pct": NumberRule(minimum=0.0, maximum=100.0),
+        "jank_gt_1_5x_budget_pct": NumberRule(
+            minimum=0.0, maximum=100.0, required=False
+        ),
+        "target_fps": NumberRule(
+            minimum=0.0, exclusive_minimum=True, required=False
+        ),
+        "frame_budget_ms": NumberRule(
+            minimum=0.0, exclusive_minimum=True, required=False
+        ),
+        "jank_gt_1_5x_budget_threshold_ms": NumberRule(
+            minimum=0.0, exclusive_minimum=True, required=False
+        ),
     },
     "resources": {
         "ram_or_pss_median_mb": NumberRule(minimum=0.0),
@@ -227,7 +241,8 @@ def _validate_summary_section(
     for field_name, rule in rules.items():
         path = f"{section_name}.{field_name}"
         if field_name not in section:
-            errors.append(f"{path}: missing required field")
+            if rule.required:
+                errors.append(f"{path}: missing required field")
             continue
         value = section[field_name]
         if value is None:
@@ -242,8 +257,12 @@ def _validate_summary_section(
             errors.append(f"{path}: expected finite number or null")
             continue
         numeric_value = float(value)
-        if rule.minimum is not None and numeric_value < rule.minimum:
-            errors.append(f"{path}: must be >= {rule.minimum:g}")
+        if rule.minimum is not None:
+            if rule.exclusive_minimum:
+                if numeric_value <= rule.minimum:
+                    errors.append(f"{path}: must be > {rule.minimum:g}")
+            elif numeric_value < rule.minimum:
+                errors.append(f"{path}: must be >= {rule.minimum:g}")
         if rule.maximum is not None and numeric_value > rule.maximum:
             errors.append(f"{path}: must be <= {rule.maximum:g}")
     return dict(section)

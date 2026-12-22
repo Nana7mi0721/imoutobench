@@ -30,6 +30,8 @@ TIME_COLUMN_ALIASES: tuple[tuple[str, float], ...] = (
 )
 JANK_16_67_MS = 16.67
 JANK_33_33_MS = 33.33
+DEFAULT_TARGET_FPS = 60.0
+JANK_BUDGET_MULTIPLIER = 1.5
 
 
 class PresentMonParseError(ValueError):
@@ -39,6 +41,9 @@ class PresentMonParseError(ValueError):
 @dataclass(frozen=True)
 class PresentMonAnalysis:
     metrics: dict[str, int | float]
+    target_fps: float
+    frame_budget_ms: float
+    jank_gt_1_5x_budget_threshold_ms: float
     interval_column: str
     time_column: str | None
     total_rows: int
@@ -54,6 +59,11 @@ class PresentMonAnalysis:
 
     def diagnostics(self) -> dict[str, Any]:
         return {
+            "target_fps": self.target_fps,
+            "frame_budget_ms": self.frame_budget_ms,
+            "jank_gt_1_5x_budget_threshold_ms": (
+                self.jank_gt_1_5x_budget_threshold_ms
+            ),
             "interval_column": self.interval_column,
             "time_column": self.time_column,
             "total_rows": self.total_rows,
@@ -206,10 +216,20 @@ def _read_csv_rows(
 
 
 def analyze_presentmon_csv(
-    csv_path: str | Path, trim_seconds: float = 3.0
+    csv_path: str | Path,
+    trim_seconds: float = 3.0,
+    target_fps: float = DEFAULT_TARGET_FPS,
 ) -> PresentMonAnalysis:
+    if (
+        isinstance(target_fps, bool)
+        or not isinstance(target_fps, (int, float))
+        or not math.isfinite(float(target_fps))
+        or float(target_fps) <= 0.0
+    ):
+        raise PresentMonParseError("target_fps must be a finite number > 0")
     if not math.isfinite(trim_seconds) or trim_seconds < 0.0:
         raise PresentMonParseError("trim_seconds must be a finite number >= 0")
+    target_fps_value = float(target_fps)
     path = Path(csv_path)
     if not path.is_file():
         raise PresentMonParseError(f"CSV file does not exist: {path}")
@@ -330,6 +350,10 @@ def analyze_presentmon_csv(
     slowest_count = max(1, math.ceil(sample_frames * 0.01))
     slowest_mean_ms = float(np.sort(values)[-slowest_count:].mean())
     low_1pct_fps = 1000.0 / slowest_mean_ms
+    frame_budget_ms = 1000.0 / target_fps_value
+    jank_gt_1_5x_budget_threshold_ms = (
+        JANK_BUDGET_MULTIPLIER * frame_budget_ms
+    )
 
     metrics: dict[str, int | float] = {
         "sample_frames": sample_frames,
@@ -344,9 +368,26 @@ def analyze_presentmon_csv(
         "jank_gt_33_33ms_pct": float(
             100.0 * np.count_nonzero(values > JANK_33_33_MS) / sample_frames
         ),
+        "jank_gt_1_5x_budget_pct": float(
+            100.0
+            * np.count_nonzero(
+                values > jank_gt_1_5x_budget_threshold_ms
+            )
+            / sample_frames
+        ),
+        "target_fps": target_fps_value,
+        "frame_budget_ms": frame_budget_ms,
+        "jank_gt_1_5x_budget_threshold_ms": (
+            jank_gt_1_5x_budget_threshold_ms
+        ),
     }
     return PresentMonAnalysis(
         metrics=metrics,
+        target_fps=target_fps_value,
+        frame_budget_ms=frame_budget_ms,
+        jank_gt_1_5x_budget_threshold_ms=(
+            jank_gt_1_5x_budget_threshold_ms
+        ),
         interval_column=chosen_column.actual_name,
         time_column=(time_column.actual_name if time_column is not None else None),
         total_rows=len(rows),
@@ -363,9 +404,15 @@ def analyze_presentmon_csv(
 
 
 def parse_presentmon_csv(
-    csv_path: str | Path, trim_seconds: float = 3.0
+    csv_path: str | Path,
+    trim_seconds: float = 3.0,
+    target_fps: float = DEFAULT_TARGET_FPS,
 ) -> dict[str, int | float]:
-    return analyze_presentmon_csv(csv_path, trim_seconds=trim_seconds).metrics
+    return analyze_presentmon_csv(
+        csv_path,
+        trim_seconds=trim_seconds,
+        target_fps=target_fps,
+    ).metrics
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -380,6 +427,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Seconds to remove from each end of the capture window.",
     )
     parser.add_argument(
+        "--target-fps",
+        type=float,
+        default=DEFAULT_TARGET_FPS,
+        help=(
+            "Target FPS for the 1.5x frame-budget jank metric "
+            f"(default: {DEFAULT_TARGET_FPS:g})."
+        ),
+    )
+    parser.add_argument(
         "--diagnostics",
         action="store_true",
         help="Include selected columns and trimming diagnostics in the JSON output.",
@@ -389,7 +445,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         analysis = analyze_presentmon_csv(
-            args.input, trim_seconds=args.trim_seconds
+            args.input,
+            trim_seconds=args.trim_seconds,
+            target_fps=args.target_fps,
         )
     except (OSError, PresentMonParseError) as exc:
         print(f"PresentMon CSV parsing failed: {exc}", file=sys.stderr)

@@ -28,6 +28,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from scripts.pc.presentmon_parser import (  # noqa: E402
+    DEFAULT_TARGET_FPS,
+    JANK_BUDGET_MULTIPLIER,
     PresentMonAnalysis,
     PresentMonParseError,
     analyze_presentmon_csv,
@@ -130,6 +132,7 @@ class PcBenchConfig:
     digest: str
     presentmon_cli_path: Path
     presentmon_version_pin: str | None
+    target_fps: float | None
     presentmon_lost_etw_events_limit: int
     window_width: int
     window_height: int
@@ -196,6 +199,30 @@ def _positive_number(
             f"{context} must be a finite number > {minimum_exclusive:g}"
         )
     return float(value)
+
+
+def resolve_target_fps(
+    requested: float | None, configured: float | None = None
+) -> float:
+    if requested is not None:
+        candidate: Any = requested
+        source = "--target-fps"
+    elif configured is not None:
+        candidate = configured
+        source = "config.target_fps"
+    else:
+        return DEFAULT_TARGET_FPS
+    if (
+        isinstance(candidate, bool)
+        or not isinstance(candidate, (int, float))
+        or not math.isfinite(float(candidate))
+        or float(candidate) <= 0.0
+    ):
+        raise PcBenchError(
+            f"{source} must provide a finite target_fps > 0 "
+            "for target-normalized jank"
+        )
+    return float(candidate)
 
 
 def _positive_integer(value: Any, context: str) -> int:
@@ -394,6 +421,11 @@ def load_pc_config(path: str | Path) -> PcBenchConfig:
     presentmon_version_pin = _optional_string(
         config, "presentmon_version", "root"
     )
+    target_fps = (
+        _positive_number(config["target_fps"], "root.target_fps")
+        if "target_fps" in config
+        else None
+    )
     presentmon_lost_etw_events_limit = _nonnegative_integer(
         config.get(
             "presentmon_lost_etw_events_limit",
@@ -436,6 +468,7 @@ def load_pc_config(path: str | Path) -> PcBenchConfig:
         digest=hashlib.sha256(raw_bytes).hexdigest(),
         presentmon_cli_path=presentmon_cli_path,
         presentmon_version_pin=presentmon_version_pin,
+        target_fps=target_fps,
         presentmon_lost_etw_events_limit=presentmon_lost_etw_events_limit,
         window_width=width,
         window_height=height,
@@ -1502,6 +1535,7 @@ def _run_single_round(
     prepare_override: Path | None,
     workload_override: Path | None,
     context: RuntimeContext,
+    target_fps: float = DEFAULT_TARGET_FPS,
     execution_order: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     _ensure_no_running_presentmon_sessions()
@@ -1812,6 +1846,11 @@ def _run_single_round(
             presentmon_analysis = analyze_presentmon_csv(
                 presentmon_csv,
                 trim_seconds=PRESENTMON_TRIM_PADDING_SECONDS,
+                target_fps=target_fps,
+            )
+            frame_budget_ms = 1000.0 / target_fps
+            jank_gt_1_5x_budget_threshold_ms = (
+                JANK_BUDGET_MULTIPLIER * frame_budget_ms
             )
             effective_samples = [
                 sample
@@ -1897,6 +1936,11 @@ def _run_single_round(
                     "presentmon_rows_trimmed": presentmon_analysis.trimmed_rows,
                     "presentmon_dropped_rows_removed": (
                         presentmon_analysis.dropped_rows_removed
+                    ),
+                    "presentmon_target_fps": target_fps,
+                    "presentmon_frame_budget_ms": frame_budget_ms,
+                    "presentmon_jank_gt_1_5x_budget_threshold_ms": (
+                        jank_gt_1_5x_budget_threshold_ms
                     ),
                     "storage_files_counted": context.storage.files_counted,
                     "storage_skipped_symlinks": context.storage.skipped_symlinks,
@@ -2113,6 +2157,20 @@ def _parse_scenario_rounds_arg(value: str) -> dict[str, int]:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
+def _parse_positive_finite_float_arg(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number > 0: {value!r}"
+        ) from exc
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number > 0: {value!r}"
+        )
+    return parsed
+
+
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run black-box PC benchmarks with PresentMon and psutil."
@@ -2191,6 +2249,15 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--workload-script",
         help="Override the configured fixed interaction loop hook.",
     )
+    parser.add_argument(
+        "--target-fps",
+        type=_parse_positive_finite_float_arg,
+        default=None,
+        help=(
+            "Target FPS for the 1.5x frame-budget jank metric; overrides the "
+            "optional root config target_fps, defaulting to 60."
+        ),
+    )
     return parser
 
 
@@ -2247,6 +2314,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         workload = config.workloads[args.workload]
         rounds = resolve_round_count(
             workload.workload_id, args.rounds, scenario_rounds
+        )
+        target_fps = resolve_target_fps(
+            args.target_fps,
+            getattr(config, "target_fps", None),
         )
         prepare_override = (
             Path(args.prepare_script).resolve()
@@ -2319,6 +2390,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 prepare_override=prepare_script,
                 workload_override=workload_script,
                 context=contexts[engine_id],
+                target_fps=target_fps,
                 execution_order=execution_order,
             )
             frame = summary["frame_pacing"]

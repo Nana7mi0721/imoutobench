@@ -5,6 +5,7 @@
   "presentmon_version": "2.6.1",
   "presentmon_lost_etw_events_limit": 0,
   "vram_counter_path": null,
+  "target_fps": 60.0,
   "window": {
     "width": 1024,
     "height": 576,

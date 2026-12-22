@@ -36,6 +36,40 @@ def test_schema_accepts_valid_run(tmp_path: Path) -> None:
     assert loaded_summary["run_id"] == loaded_meta["run_id"]
 
 
+def test_schema_accepts_historical_run_without_budget_jank_fields(
+    tmp_path: Path,
+) -> None:
+    _, summary, run_dir = _sample_pair(tmp_path / "raw")
+    for field_name in (
+        "jank_gt_1_5x_budget_pct",
+        "target_fps",
+        "frame_budget_ms",
+        "jank_gt_1_5x_budget_threshold_ms",
+    ):
+        summary["frame_pacing"].pop(field_name, None)
+    (run_dir / "summary_metrics.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    _, loaded_summary = validate_run_dir(run_dir)
+
+    assert "jank_gt_1_5x_budget_pct" not in loaded_summary["frame_pacing"]
+
+
+def test_schema_accepts_android_run_without_pc_budget_jank_fields(
+    tmp_path: Path,
+) -> None:
+    written = write_sample_raw_data(tmp_path / "raw")
+    android_dir = next(
+        path for path in written if path.name.startswith("sample_android_")
+    )
+
+    _, summary = validate_run_dir(android_dir)
+
+    assert "jank_gt_1_5x_budget_pct" not in summary["frame_pacing"]
+
+
 def test_legacy_run_meta_without_lost_etw_events_remains_valid(
     tmp_path: Path,
 ) -> None:
@@ -112,6 +146,27 @@ def test_summary_rejects_illegal_numbers(tmp_path: Path) -> None:
     assert "jank_gt_16_67ms_pct" in joined
     assert "resources.cpu_avg_pct" in joined
     assert "ram_or_pss_peak_mb" in joined
+
+
+def test_summary_validates_optional_budget_jank_fields(tmp_path: Path) -> None:
+    _, summary, _ = _sample_pair(tmp_path / "raw")
+    broken = copy.deepcopy(summary)
+    frame_pacing = broken["frame_pacing"]
+    frame_pacing["jank_gt_1_5x_budget_pct"] = 101.0
+    frame_pacing["target_fps"] = 0.0
+    frame_pacing["frame_budget_ms"] = -1.0
+    frame_pacing["jank_gt_1_5x_budget_threshold_ms"] = 0.0
+
+    errors = collect_summary_metrics_errors(broken)
+    joined = "\n".join(errors)
+
+    assert "frame_pacing.jank_gt_1_5x_budget_pct" in joined
+    assert "frame_pacing.target_fps: must be > 0" in joined
+    assert "frame_pacing.frame_budget_ms: must be > 0" in joined
+    assert (
+        "frame_pacing.jank_gt_1_5x_budget_threshold_ms: must be > 0"
+        in joined
+    )
 
 
 def test_run_dir_rejects_mismatched_run_ids(tmp_path: Path) -> None:
