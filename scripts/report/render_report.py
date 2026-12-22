@@ -1051,6 +1051,9 @@ def _build_disclosure_section(
     power_channels: set[tuple[str, str, str, str]] = set()
     d2_channels: set[tuple[str, str, str, str, str, str]] = set()
     s4_durations: set[float] = set()
+    presentmon_etw_losses: dict[
+        tuple[str, str, str], dict[str, int]
+    ] = {}
     for record in bundle.runs:
         meta = record.meta
         platform_group = str(meta["platform_group"])
@@ -1080,6 +1083,20 @@ def _build_disclosure_section(
                 str(meta["cache_state"]),
             )
         )
+        lost_events = meta.get("presentmon_lost_etw_events")
+        if (
+            isinstance(lost_events, int)
+            and not isinstance(lost_events, bool)
+            and lost_events >= 0
+        ):
+            presentmon_etw_losses.setdefault(
+                (
+                    platform_group,
+                    engine_id,
+                    str(meta["workload_id"]),
+                ),
+                {},
+            )[str(meta["run_id"])] = lost_events
         collection = meta.get("collection")
         if isinstance(collection, Mapping):
             config_hash = collection.get("config_sha256")
@@ -1283,6 +1300,28 @@ def _build_disclosure_section(
             lines.append(
                 f"  - `{group}` / `{engine}` / `{kind}`：参考帧 `{reference}`"
                 f"（ROI {roi_text}），采集 {detail}。"
+            )
+    if presentmon_etw_losses:
+        lines.append("- PresentMon ETW 丢失事件（`presentmon_lost_etw_events`）：")
+        for (group, engine, workload), run_counts in sorted(
+            presentmon_etw_losses.items()
+        ):
+            ordered_counts = sorted(run_counts.items())
+            total = sum(count for _, count in ordered_counts)
+            maximum = max(count for _, count in ordered_counts)
+            detail = (
+                f"{len(ordered_counts)} 轮合计 `{total}`，"
+                f"单轮最大 `{maximum}`"
+            )
+            positive_runs = [
+                f"`{run_id}`={count}"
+                for run_id, count in ordered_counts
+                if count > 0
+            ]
+            if positive_runs:
+                detail += "（非零：" + "、".join(positive_runs) + "）"
+            lines.append(
+                f"  - `{group}` / `{engine}` / `{workload}`：{detail}。"
             )
     lines.append(
         "- PC 与 Android 分组独立计分，不跨平台混算；D1 静态体积不纳入综合分。"

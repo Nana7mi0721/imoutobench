@@ -444,6 +444,48 @@ def _wait_for_window(
     )
 
 
+D2_HOOK_LOG_FILENAME = "d2_hook.log"
+
+
+def _persist_d2_hook_log(
+    output_dir: Path,
+    *,
+    returncode: int,
+    stdout: str,
+    stderr: str,
+) -> Path:
+    def section(label: str, content: str) -> str:
+        suffix = "" if not content or content.endswith("\n") else "\n"
+        return f"--- {label} ---\n{content}{suffix}"
+
+    path = output_dir / D2_HOOK_LOG_FILENAME
+    payload = (
+        f"returncode: {returncode}\n"
+        + section("stdout", stdout)
+        + section("stderr", stderr)
+    )
+    path.write_text(payload, encoding="utf-8")
+    return path
+
+
+def _format_d2_hook_failure(
+    returncode: int,
+    stdout: str,
+    stderr: str,
+    log_path: Path | None,
+) -> str:
+    parts = [f"D2 hook script exited {returncode}"]
+    if stderr:
+        parts.append(f"stderr:\n{stderr}")
+        parts.append(f"stdout:\n{stdout}" if stdout else "stdout: <empty>")
+    else:
+        parts.append(f"stdout:\n{stdout}" if stdout else "stdout: <empty>")
+        parts.append("stderr: <empty>")
+    if log_path is not None:
+        parts.append(f"hook log: {log_path}")
+    return "\n".join(parts)
+
+
 def capture_d2_latency(
     *,
     kind: str,
@@ -554,10 +596,33 @@ def capture_d2_latency(
                 errors="replace",
                 timeout=settings.record_seconds + 120.0,
             )
+            hook_stdout = hook.stdout or ""
+            hook_stderr = hook.stderr or ""
+            try:
+                hook_log_path = _persist_d2_hook_log(
+                    output_dir,
+                    returncode=hook.returncode,
+                    stdout=hook_stdout,
+                    stderr=hook_stderr,
+                )
+            except OSError as exc:
+                raise LatencyCaptureError(
+                    _format_d2_hook_failure(
+                        hook.returncode,
+                        hook_stdout,
+                        hook_stderr,
+                        None,
+                    )
+                    + f"\nfailed to persist D2 hook log in {output_dir}: {exc}"
+                ) from exc
             if hook.returncode != 0:
                 raise LatencyCaptureError(
-                    f"D2 hook script exited {hook.returncode}: "
-                    f"{hook.stdout.strip()}"
+                    _format_d2_hook_failure(
+                        hook.returncode,
+                        hook_stdout,
+                        hook_stderr,
+                        hook_log_path,
+                    )
                 )
             event_ns = read_d2_event_timestamp_ns(event_file, event_name)
             event_source = "macro_hook"

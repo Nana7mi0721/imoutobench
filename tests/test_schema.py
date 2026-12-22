@@ -70,6 +70,26 @@ def test_schema_accepts_android_run_without_pc_budget_jank_fields(
     assert "jank_gt_1_5x_budget_pct" not in summary["frame_pacing"]
 
 
+def test_legacy_run_meta_without_lost_etw_events_remains_valid(
+    tmp_path: Path,
+) -> None:
+    meta, _, _ = _sample_pair(tmp_path / "raw")
+    assert "presentmon_lost_etw_events" not in meta
+    validate_run_meta(meta)
+
+    with_field = copy.deepcopy(meta)
+    with_field["presentmon_lost_etw_events"] = 0
+    validate_run_meta(with_field)
+
+    for invalid in (-1, 1.5, "0", True):
+        broken = copy.deepcopy(with_field)
+        broken["presentmon_lost_etw_events"] = invalid
+        with pytest.raises(
+            SchemaValidationError, match="presentmon_lost_etw_events"
+        ):
+            validate_run_meta(broken)
+
+
 def test_run_meta_rejects_missing_required_fields(tmp_path: Path) -> None:
     meta, _, _ = _sample_pair(tmp_path / "raw")
     broken = copy.deepcopy(meta)

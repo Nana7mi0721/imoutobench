@@ -28,6 +28,7 @@ def test_render_report_end_to_end_for_pc_and_android(tmp_path: Path) -> None:
     write_sample_raw_data(raw_root, inject_jitter=True)
     meta_path = next(raw_root.rglob("run_meta.json"))
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["presentmon_lost_etw_events"] = 3
     collection = meta.setdefault("collection", {})
     collection["macro_deviations"] = [
         {
@@ -128,6 +129,8 @@ def test_render_report_end_to_end_for_pc_and_android(tmp_path: Path) -> None:
     assert "ROI 560,230,340,240" in markdown
     assert "60fps" in markdown
     assert "MSE≤100" in markdown
+    assert "PresentMon ETW 丢失事件（`presentmon_lost_etw_events`）" in markdown
+    assert f"`{meta['run_id']}`=3" in markdown
     assert "- 输入目录：`sample_raw_data`。" in markdown
     assert (
         "原始日志：`tests/fixtures/rust_m3_perf_baseline_sample.log`"

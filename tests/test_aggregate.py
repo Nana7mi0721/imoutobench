@@ -88,6 +88,25 @@ def _runs_with_metric(
     ]
 
 
+def test_aggregate_discloses_presentmon_lost_etw_events_when_present() -> None:
+    historical = aggregate_records(
+        _runs_with_metric("frame_pacing.avg_fps", [60.0, 61.0])
+    )[0]
+    assert "presentmon_lost_etw_events" not in historical
+    assert "presentmon_lost_etw_events_by_run" not in historical
+
+    records = _runs_with_metric("frame_pacing.avg_fps", [60.0, 61.0])
+    records[0].meta["presentmon_lost_etw_events"] = 0
+    records[1].meta["presentmon_lost_etw_events"] = 3
+    aggregate = aggregate_records(records)[0]
+
+    assert aggregate["presentmon_lost_etw_events"] == 3
+    assert aggregate["presentmon_lost_etw_events_by_run"] == {
+        "unit_r1": 0,
+        "unit_r2": 3,
+    }
+
+
 def test_observational_jank_does_not_trigger_jitter_gate() -> None:
     aggregates = aggregate_records(
         _runs_with_metric(

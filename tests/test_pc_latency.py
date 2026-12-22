@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -411,6 +412,157 @@ def test_capture_d2_latency_passes_target_env_to_target_process(
     assert environment["IMB_TARGET_ONLY"] == "1"
     assert "PATH" in environment
     assert kwargs["cwd"] == str(tmp_path)
+
+
+def test_capture_d2_latency_reports_and_persists_hook_stderr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.pc.latency_capture as latency_capture_module
+
+    hook_stdout = "hook stdout detail\n"
+    hook_stderr = (
+        "PC macro failed: target window cannot be made foreground; "
+        "refusing to send input to another application\n"
+    )
+    output_dir = tmp_path / "out"
+    hook_calls: list[dict[str, object]] = []
+
+    class _FakeProcess:
+        pid = 4321
+        returncode = None
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            return None
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    def fake_popen(command: object, **kwargs: object) -> _FakeProcess:
+        return _FakeProcess()
+
+    def fake_run(command: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        hook_calls.append(dict(kwargs))
+        return subprocess.CompletedProcess(
+            list(command),  # type: ignore[arg-type]
+            1,
+            stdout=hook_stdout,
+            stderr=hook_stderr,
+        )
+
+    class _FakeRecorder:
+        def __init__(
+            self, capture: object, settings: object, **kwargs: object
+        ) -> None:
+            self.detection = None
+            self.error = None
+            self.frames_examined = 0
+            self.first_frame_monotonic_ns = None
+            self.detected_frame = None
+            self.measured_fps = None
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            return None
+
+    class _FakeCapture:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    class _FakeTimerResolution:
+        def __enter__(self) -> "_FakeTimerResolution":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        latency_capture_module, "enable_dpi_awareness", lambda: None
+    )
+    monkeypatch.setattr(
+        latency_capture_module.subprocess, "Popen", fake_popen
+    )
+    monkeypatch.setattr(latency_capture_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        latency_capture_module,
+        "_wait_for_window",
+        lambda process, timeout: 100,
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "client_rect_on_screen",
+        lambda handle: WindowRect(0, 0, 1024, 576),
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "move_window_client_to",
+        lambda *args: None,
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "_park_cursor_outside",
+        lambda rect: None,
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "WindowFrameCapture", _FakeCapture
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "WindowLatencyRecorder", _FakeRecorder
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "_TimerResolution",
+        _FakeTimerResolution,
+    )
+
+    settings = PcD2Settings(
+        kind="save_load",
+        reference_image=tmp_path / "reference.png",
+        record_seconds=5.0,
+        roi=None,
+        mse_threshold=100.0,
+        ssim_threshold=0.98,
+        consecutive_frames=3,
+    )
+    with pytest.raises(LatencyCaptureError) as exc_info:
+        capture_d2_latency(
+            kind="save_load",
+            settings=settings,
+            target_command=["Game.exe"],
+            target_cwd=tmp_path,
+            prepare_command=["python", "hook.py"],
+            prepare_environment_factory=lambda pid: {"IMB_PID": str(pid)},
+            event_file=tmp_path / "d2_event.json",
+            event_name="save_load",
+            window_timeout_seconds=1.0,
+            detection_timeout_seconds=1.0,
+            expected_client_size=(1024, 576),
+            output_dir=output_dir,
+        )
+
+    message = str(exc_info.value)
+    assert "D2 hook script exited 1" in message
+    assert "stderr:" in message
+    assert "stdout:" in message
+    assert hook_stderr in message
+    assert hook_stdout in message
+    assert message.index(hook_stderr) < message.index(hook_stdout)
+
+    hook_log = output_dir / "d2_hook.log"
+    assert hook_log.is_file()
+    logged = hook_log.read_text(encoding="utf-8")
+    assert "returncode: 1" in logged
+    assert hook_stdout in logged
+    assert hook_stderr in logged
+    assert hook_calls and hook_calls[0]["capture_output"] is True
 
 
 def test_pc_display_adapter_split_separates_virtual_adapters() -> None:
