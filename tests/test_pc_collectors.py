@@ -1449,10 +1449,12 @@ def test_pc_run_single_round_enforces_etw_gate_and_records_count(
         runner, "_stop_presentmon_session", lambda session: None
     )
 
-    def unexpected_analysis(*args: object, **kwargs: object) -> None:
+    def unexpected_analysis(**kwargs: object) -> None:
         raise AssertionError("ETW gate must run before PresentMon scoring")
 
-    monkeypatch.setattr(runner, "analyze_presentmon_csv", unexpected_analysis)
+    monkeypatch.setattr(
+        runner, "_run_isolated_capture_analysis", unexpected_analysis
+    )
 
     class _FakeProcess:
         def __init__(self) -> None:
@@ -1478,7 +1480,13 @@ def test_pc_run_single_round_enforces_etw_gate_and_records_count(
     )
 
     def fake_popen(command: object, **kwargs: object) -> _FakeProcess:
-        if "PresentMon" in str(list(command)[0]):  # type: ignore[arg-type]
+        command_list = [str(part) for part in command]  # type: ignore[union-attr]
+        if "PresentMon" in command_list[0]:
+            output_index = command_list.index("--output_file") + 1
+            Path(command_list[output_index]).write_text(
+                "TimeInSeconds,msBetweenPresents\n0,16.666667\n",
+                encoding="utf-8",
+            )
             output = kwargs["stdout"]
             os.write(output.fileno(), warning_log)  # type: ignore[union-attr]
         return _FakeProcess()
@@ -1587,18 +1595,33 @@ def test_pc_run_single_round_enforces_etw_gate_and_records_count(
     run_dir = run_dirs[0]
     assert (run_dir / "presentmon.log").is_file()
     assert parse_presentmon_lost_etw_events(run_dir / "presentmon.log") == 9
+    rejected_state = json.loads(
+        (run_dir / "capture_state.json").read_text(encoding="utf-8")
+    )
+    assert rejected_state["state"] == "capture_rejected"
+    assert rejected_state["capture_complete"] is True
+    assert "presentmon_lost_etw_events=9" in rejected_state["failure"]
     assert not (run_dir / "run_meta.json").exists()
     assert not (run_dir / "summary_metrics.json").exists()
 
-    monkeypatch.setattr(
-        runner,
-        "analyze_presentmon_csv",
-        lambda *args, **kwargs: SimpleNamespace(
-            interval_column="msBetweenPresents",
-            time_column="TimeInSeconds",
-            trimmed_rows=0,
-            dropped_rows_removed=0,
-            metrics={
+    def accepted_analysis(**kwargs: object) -> dict[str, object]:
+        run_dir = kwargs["run_dir"]
+        assert isinstance(run_dir, Path)
+        (run_dir / "analysis_request.json").write_text(
+            "{}", encoding="utf-8"
+        )
+        (run_dir / "analysis_result.json").write_text(
+            "{}", encoding="utf-8"
+        )
+        (run_dir / "analysis_worker.log").write_text(
+            "", encoding="utf-8"
+        )
+        request = kwargs["request"]
+        assert isinstance(request, dict)
+        return {
+            "schema_version": 1,
+            "run_id": request["run_id"],
+            "frame_pacing": {
                 "sample_frames": 600,
                 "avg_fps": 60.0,
                 "low_1pct_fps": 55.0,
@@ -1608,7 +1631,31 @@ def test_pc_run_single_round_enforces_etw_gate_and_records_count(
                 "jank_gt_16_67ms_pct": 1.0,
                 "jank_gt_33_33ms_pct": 0.0,
             },
-        ),
+            "resources": {
+                "ram_or_pss_median_mb": 100.0,
+                "ram_or_pss_peak_mb": 110.0,
+                "vram_median_mb": None,
+                "cpu_avg_pct": 2.0,
+            },
+            "resource_diagnostics": {
+                "process_sample_count": 1,
+                "private_working_set_peak_mb": 110.0,
+                "commit_size_median_mb": 120.0,
+                "commit_size_peak_mb": 120.0,
+            },
+            "presentmon_diagnostics": {
+                "interval_column": "msBetweenPresents",
+                "time_column": "TimeInSeconds",
+                "trimmed_rows": 0,
+                "dropped_rows_removed": 0,
+            },
+            "vram_source": "disabled_no_counter_configured",
+        }
+
+    monkeypatch.setattr(
+        runner,
+        "_run_isolated_capture_analysis",
+        accepted_analysis,
     )
     config.presentmon_lost_etw_events_limit = 9
     clock[0] = 100.0
@@ -1717,9 +1764,15 @@ def test_pc_s1_samples_only_30s_after_tti_in_the_same_process(
 
     target_process = _FakeProcess(5000)
     popen_commands: list[list[str]] = []
+    real_popen = runner.subprocess.Popen
 
     def fake_popen(command: object, **kwargs: object) -> _FakeProcess:
         command_list = [str(part) for part in command]  # type: ignore[union-attr]
+        if (
+            "-m" in command_list
+            and "scripts.pc.run_pc_bench" in command_list
+        ):
+            return real_popen(command, **kwargs)
         popen_commands.append(command_list)
         if "PresentMon" in command_list[0]:
             output_path = Path(
@@ -1886,6 +1939,31 @@ def test_pc_s1_samples_only_30s_after_tti_in_the_same_process(
         target_fps=60.0,
     )
 
+    analysis_request = json.loads(
+        (run_dir / "analysis_request.json").read_text(encoding="utf-8")
+    )
+    assert analysis_request["presentmon"]["trim_seconds"] == 0.0
+    assert (
+        analysis_request["presentmon"]["sample_start_qpc_ticks"]
+        == 140_000_000
+    )
+    assert (
+        analysis_request["presentmon"]["sample_end_qpc_ticks"]
+        == 440_000_000
+    )
+    assert (
+        analysis_request["presentmon"]["qpc_frequency_hz"]
+        == qpc_frequency_hz
+    )
+    assert analysis_request["process_samples"][
+        "sample_start_elapsed"
+    ] == pytest.approx(3.0)
+    assert analysis_request["process_samples"][
+        "sample_end_elapsed"
+    ] == pytest.approx(33.0)
+    assert analysis_request["vram"]["trim_seconds"] == 0.0
+    assert analysis_request["vram"]["duration_seconds"] == 30.0
+
     assert session_calls == 1
     assert len(popen_commands) == 1
     assert "--qpc_time" in popen_commands[0]
@@ -1915,6 +1993,26 @@ def test_pc_s1_samples_only_30s_after_tti_in_the_same_process(
     assert collection["steady_state_seconds"] == pytest.approx(30.0)
     assert collection["presentmon_window_mode"] == "qpc"
     assert collection["presentmon_trim_seconds"] == 0.0
+    assert collection["presentmon_qpc_time_column"] == "QPCTime"
+    assert (
+        collection["presentmon_sample_start_qpc_ticks"] == 140_000_000
+    )
+    assert collection["presentmon_sample_end_qpc_ticks"] == 440_000_000
+    assert collection["presentmon_qpc_frequency_hz"] == qpc_frequency_hz
+    capture_state = json.loads(
+        (run_dir / "capture_state.json").read_text(encoding="utf-8")
+    )
+    assert capture_state["steady_state_window"] == {
+        key: collection[key]
+        for key in (
+            "tti_timestamp",
+            "sample_start_timestamp",
+            "sample_end_timestamp",
+            "steady_state_seconds",
+            "requested_steady_state_seconds",
+            "steady_state_start_rule",
+        )
+    }
 
     with (run_dir / "process_samples.csv").open(
         encoding="utf-8", newline=""
@@ -1925,3 +2023,201 @@ def test_pc_s1_samples_only_30s_after_tti_in_the_same_process(
     ]
     assert any(value == pytest.approx(700.0) for value in memory_values)
     assert any(value == pytest.approx(500.0) for value in memory_values)
+
+
+def test_runtime_version_manifest_does_not_spawn_a_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.pc.run_pc_bench as runner
+
+    def unexpected_spawn(*args: object, **kwargs: object) -> None:
+        raise AssertionError("runtime manifest must not spawn a process")
+
+    monkeypatch.setattr(runner.subprocess, "Popen", unexpected_spawn)
+    monkeypatch.setattr(runner.subprocess, "run", unexpected_spawn)
+
+    manifest = runner._runtime_version_manifest()
+
+    assert manifest["python_version"]
+    assert manifest["platform"]["os_name"] == runner.os.name
+    if runner.os.name == "nt":
+        assert manifest["platform"]["windows_version"]["build"] > 0
+
+
+def test_capture_analysis_worker_preserves_raw_data_and_audit_state(
+    tmp_path: Path,
+) -> None:
+    import scripts.pc.run_pc_bench as runner
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    frame_budget_ms = 1000.0 / 60.0
+    with (run_dir / "presentmon.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["TimeInSeconds", "msBetweenPresents"])
+        for index in range(600):
+            writer.writerow(
+                [f"{index * frame_budget_ms / 1000.0:.9f}", frame_budget_ms]
+            )
+    with (run_dir / "process_samples.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "elapsed_seconds",
+                "timestamp_utc",
+                "pids",
+                "private_working_set_mb",
+                "commit_size_mb",
+                "normalized_cpu_pct",
+            ]
+        )
+        for second in range(11):
+            memory_mb = 100.0 if 3 <= second <= 7 else 900.0
+            writer.writerow(
+                [
+                    f"{float(second):.3f}",
+                    "2026-12-22T00:00:00Z",
+                    "4321",
+                    memory_mb,
+                    memory_mb + 20.0,
+                    2.0,
+                ]
+            )
+    (run_dir / "presentmon.log").write_text(
+        "info: capture complete\n", encoding="utf-8"
+    )
+    checkpoint = runner._write_capture_checkpoint(
+        run_dir=run_dir,
+        run_id="run",
+        timestamp_utc="2026-12-22T00:00:00Z",
+        engine_id="test_engine",
+        workload_id="S2",
+        round_index=1,
+        cache_state="warm",
+        config_sha256="test-digest",
+        target_fps=60.0,
+        sample_seconds=4.0,
+        capture_seconds=10.0,
+    )
+    request = {
+        "schema_version": 1,
+        "run_id": "run",
+        "workload_id": "S2",
+        "sample_seconds": 4.0,
+        "capture_seconds": 10.0,
+        "target_fps": 60.0,
+        "presentmon": {
+            "file": "presentmon.csv",
+            "trim_seconds": 3.0,
+        },
+        "process_samples": {"file": "process_samples.csv"},
+        "vram": {
+            "enabled": False,
+            "file": None,
+            "trim_seconds": 3.0,
+            "duration_seconds": 10.0,
+        },
+    }
+
+    result = runner._run_isolated_capture_analysis(
+        run_dir=run_dir,
+        request=request,
+        checkpoint=checkpoint,
+    )
+
+    assert result["run_id"] == "run"
+    assert result["frame_pacing"]["avg_fps"] == pytest.approx(
+        60.0, rel=1e-5
+    )
+    assert result["resources"]["ram_or_pss_median_mb"] == pytest.approx(
+        100.0
+    )
+    assert result["resources"]["ram_or_pss_peak_mb"] == pytest.approx(
+        100.0
+    )
+    state = json.loads(
+        (run_dir / "capture_state.json").read_text(encoding="utf-8")
+    )
+    assert state["state"] == "analysis_complete"
+    assert state["capture_complete"] is True
+    assert state["analysis_result"]["sha256"]
+    assert (run_dir / "analysis_request.json").is_file()
+    assert (run_dir / "analysis_result.json").is_file()
+    assert (run_dir / "analysis_worker.log").is_file()
+
+
+def test_capture_analysis_worker_access_violation_keeps_completed_capture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.pc.run_pc_bench as runner
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    raw_payloads = {
+        "presentmon.csv": "TimeInSeconds,msBetweenPresents\n0,16.7\n",
+        "process_samples.csv": (
+            "elapsed_seconds,timestamp_utc,pids,private_working_set_mb,"
+            "commit_size_mb,normalized_cpu_pct\n"
+            "3.000,2026-12-22T00:00:00Z,4321,100,120,2\n"
+        ),
+        "presentmon.log": "info: capture complete\n",
+    }
+    for name, content in raw_payloads.items():
+        (run_dir / name).write_text(content, encoding="utf-8")
+    checkpoint = runner._write_capture_checkpoint(
+        run_dir=run_dir,
+        run_id="run",
+        timestamp_utc="2026-12-22T00:00:00Z",
+        engine_id="test_engine",
+        workload_id="S2",
+        round_index=1,
+        cache_state="warm",
+        config_sha256="test-digest",
+        target_fps=60.0,
+        sample_seconds=60.0,
+        capture_seconds=66.0,
+    )
+
+    def crash_worker(
+        request_path: Path, result_path: Path, log_path: Path
+    ) -> int:
+        log_path.write_text(
+            "Windows fatal exception: access violation\n",
+            encoding="utf-8",
+        )
+        return -1073741819
+
+    monkeypatch.setattr(
+        runner, "_invoke_capture_analysis_worker", crash_worker
+    )
+
+    with pytest.raises(PcBenchError, match="STATUS_ACCESS_VIOLATION"):
+        runner._run_isolated_capture_analysis(
+            run_dir=run_dir,
+            request={
+                "schema_version": 1,
+                "run_id": "run",
+            },
+            checkpoint=checkpoint,
+        )
+
+    for name, content in raw_payloads.items():
+        assert (run_dir / name).read_text(encoding="utf-8") == content
+    state = json.loads(
+        (run_dir / "capture_state.json").read_text(encoding="utf-8")
+    )
+    assert state["state"] == "analysis_failed"
+    assert state["capture_complete"] is True
+    assert state["analysis_worker_returncode"] == -1073741819
+    assert "STATUS_ACCESS_VIOLATION" in state["failure"]
+    assert state["raw_files"]["presentmon.csv"]["sha256"]
+    assert (run_dir / "analysis_request.json").is_file()
+    assert (run_dir / "analysis_worker.log").is_file()
+    assert not (run_dir / "analysis_result.json").exists()
+    assert not (run_dir / "run_meta.json").exists()
+    assert not (run_dir / "summary_metrics.json").exists()

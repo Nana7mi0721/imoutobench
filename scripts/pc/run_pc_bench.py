@@ -6,15 +6,18 @@ import contextlib
 import csv
 import ctypes
 import hashlib
+import importlib.metadata
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import statistics
 import subprocess
 import sys
 import time
+import traceback
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -85,6 +88,12 @@ PRESENTMON_LOST_ETW_PATTERN = re.compile(
     r"\bwarning:\s*(\d+)\s+ETW\s+events?\s+(?:were|was)\s+lost\.?",
     re.IGNORECASE,
 )
+CAPTURE_STATE_FILENAME = "capture_state.json"
+ANALYSIS_REQUEST_FILENAME = "analysis_request.json"
+ANALYSIS_RESULT_FILENAME = "analysis_result.json"
+ANALYSIS_WORKER_LOG_FILENAME = "analysis_worker.log"
+ANALYSIS_WORKER_SCHEMA_VERSION = 1
+ANALYSIS_WORKER_TIMEOUT_SECONDS = 300.0
 
 
 class PcBenchError(RuntimeError):
@@ -1073,6 +1082,740 @@ def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
     temporary.replace(path)
 
 
+def _utc_timestamp() -> str:
+    return (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+def _artifact_descriptor(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        raise PcBenchError(f"required capture artifact is missing: {path}")
+    return {
+        "name": path.name,
+        "size_bytes": path.stat().st_size,
+        "sha256": _file_sha256(path),
+    }
+
+
+def _distribution_version(distribution: str) -> str | None:
+    try:
+        return importlib.metadata.version(distribution)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def _runtime_version_manifest() -> dict[str, Any]:
+    windows_version: dict[str, Any] | None = None
+    if os.name == "nt":
+        version = sys.getwindowsversion()
+        windows_version = {
+            "major": version.major,
+            "minor": version.minor,
+            "build": version.build,
+            "platform": version.platform,
+            "service_pack_major": version.service_pack_major,
+            "service_pack_minor": version.service_pack_minor,
+            "suite_mask": version.suite_mask,
+            "product_type": version.product_type,
+        }
+    return {
+        "python_version": platform.python_version(),
+        "python_implementation": platform.python_implementation(),
+        "python_build": list(platform.python_build()),
+        "platform": {
+            "os_name": os.name,
+            "sys_platform": sys.platform,
+            "windows_version": windows_version,
+        },
+        "packages": {
+            "numpy": _distribution_version("numpy"),
+            "opencv-python": _distribution_version("opencv-python"),
+            "psutil": _distribution_version("psutil"),
+        },
+    }
+
+
+def _raw_capture_manifest(run_dir: Path) -> dict[str, dict[str, Any]]:
+    required = ("presentmon.csv", "presentmon.log", "process_samples.csv")
+    missing = [name for name in required if not (run_dir / name).is_file()]
+    if missing:
+        raise PcBenchError(
+            "cannot checkpoint completed capture; missing raw artifact(s): "
+            + ", ".join(missing)
+        )
+    reserved = {
+        CAPTURE_STATE_FILENAME,
+        ANALYSIS_REQUEST_FILENAME,
+        ANALYSIS_RESULT_FILENAME,
+        ANALYSIS_WORKER_LOG_FILENAME,
+        "run_meta.json",
+        "summary_metrics.json",
+    }
+    files: dict[str, dict[str, Any]] = {}
+    for path in sorted(run_dir.iterdir(), key=lambda item: item.name):
+        if path.is_file() and path.name not in reserved:
+            files[path.name] = _artifact_descriptor(path)
+    return files
+
+
+def _write_capture_checkpoint(
+    *,
+    run_dir: Path,
+    run_id: str,
+    timestamp_utc: str,
+    engine_id: str,
+    workload_id: str,
+    round_index: int,
+    cache_state: str,
+    config_sha256: str,
+    target_fps: float,
+    sample_seconds: float,
+    capture_seconds: float,
+    steady_state_metadata: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    checkpoint: dict[str, Any] = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "run_timestamp_utc": timestamp_utc,
+        "state": "capture_complete",
+        "capture_complete": True,
+        "capture_completed_at_utc": _utc_timestamp(),
+        "engine_id": engine_id,
+        "workload_id": workload_id,
+        "round_index": round_index,
+        "cache_state": cache_state,
+        "config_sha256": config_sha256,
+        "target_fps": target_fps,
+        "sample_seconds": sample_seconds,
+        "capture_seconds": capture_seconds,
+        "raw_files": _raw_capture_manifest(run_dir),
+        "runtime": _runtime_version_manifest(),
+    }
+    if steady_state_metadata:
+        checkpoint["steady_state_window"] = dict(steady_state_metadata)
+    _write_json_atomic(run_dir / CAPTURE_STATE_FILENAME, checkpoint)
+    return checkpoint
+
+
+def _update_capture_checkpoint(
+    run_dir: Path,
+    checkpoint: Mapping[str, Any],
+    *,
+    state: str,
+    **fields: Any,
+) -> dict[str, Any]:
+    updated = dict(checkpoint)
+    updated.update(fields)
+    updated["state"] = state
+    updated["updated_at_utc"] = _utc_timestamp()
+    _write_json_atomic(run_dir / CAPTURE_STATE_FILENAME, updated)
+    return updated
+
+
+def _build_analysis_request(
+    *,
+    run_id: str,
+    workload: PcWorkload,
+    target_fps: float,
+    vram_enabled: bool,
+    presentmon_trim_seconds: float = PRESENTMON_TRIM_PADDING_SECONDS,
+    sample_start_qpc_ticks: int | None = None,
+    sample_end_qpc_ticks: int | None = None,
+    qpc_frequency_hz: int | None = None,
+    process_sample_start_elapsed: float | None = None,
+    process_sample_end_elapsed: float | None = None,
+    vram_trim_seconds: float = PRESENTMON_TRIM_PADDING_SECONDS,
+    vram_duration_seconds: float | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema_version": ANALYSIS_WORKER_SCHEMA_VERSION,
+        "run_id": run_id,
+        "workload_id": workload.workload_id,
+        "sample_seconds": workload.sample_seconds,
+        "capture_seconds": workload.capture_seconds,
+        "target_fps": target_fps,
+        "presentmon": {
+            "file": "presentmon.csv",
+            "trim_seconds": presentmon_trim_seconds,
+            "sample_start_qpc_ticks": sample_start_qpc_ticks,
+            "sample_end_qpc_ticks": sample_end_qpc_ticks,
+            "qpc_frequency_hz": qpc_frequency_hz,
+        },
+        "process_samples": {
+            "file": "process_samples.csv",
+            "sample_start_elapsed": process_sample_start_elapsed,
+            "sample_end_elapsed": process_sample_end_elapsed,
+        },
+        "vram": {
+            "enabled": vram_enabled,
+            "file": "vram_typeperf.csv" if vram_enabled else None,
+            "trim_seconds": vram_trim_seconds,
+            "duration_seconds": (
+                vram_duration_seconds
+                if vram_duration_seconds is not None
+                else workload.capture_seconds
+            ),
+        },
+    }
+
+
+def _format_worker_exit(returncode: int) -> str:
+    unsigned = returncode & 0xFFFFFFFF
+    detail = f"{returncode} (0x{unsigned:08X})"
+    if unsigned == 0xC0000005:
+        detail += " STATUS_ACCESS_VIOLATION"
+    return detail
+
+
+def _invoke_capture_analysis_worker(
+    request_path: Path,
+    result_path: Path,
+    log_path: Path,
+) -> int:
+    command = [
+        sys.executable,
+        "-X",
+        "faulthandler",
+        "-m",
+        "scripts.pc.run_pc_bench",
+        "--analysis-worker",
+        str(request_path),
+        str(result_path),
+    ]
+    environment = os.environ.copy()
+    environment["PYTHONFAULTHANDLER"] = "1"
+    try:
+        with log_path.open("w", encoding="utf-8", errors="replace") as log:
+            completed = subprocess.run(
+                command,
+                cwd=str(ROOT_DIR),
+                env=environment,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=ANALYSIS_WORKER_TIMEOUT_SECONDS,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    except subprocess.TimeoutExpired as exc:
+        raise PcBenchError(
+            "capture analysis worker exceeded "
+            f"{ANALYSIS_WORKER_TIMEOUT_SECONDS:g}s; raw capture and "
+            f"checkpoint were preserved at {request_path.parent}"
+        ) from exc
+    except OSError as exc:
+        raise PcBenchError(
+            "cannot start capture analysis worker; raw capture and "
+            f"checkpoint were preserved at {request_path.parent}: {exc}"
+        ) from exc
+    return int(completed.returncode)
+
+
+def _validate_analysis_result(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, Mapping):
+        raise PcBenchError("capture analysis result must be a JSON object")
+    if payload.get("schema_version") != ANALYSIS_WORKER_SCHEMA_VERSION:
+        raise PcBenchError(
+            "capture analysis result has an unsupported schema_version"
+        )
+    required_mappings = (
+        "frame_pacing",
+        "resources",
+        "resource_diagnostics",
+        "presentmon_diagnostics",
+    )
+    for key in required_mappings:
+        if not isinstance(payload.get(key), Mapping):
+            raise PcBenchError(
+                f"capture analysis result field {key!r} must be an object"
+            )
+    for key in ("run_id", "vram_source"):
+        if not isinstance(payload.get(key), str) or not payload[key].strip():
+            raise PcBenchError(
+                f"capture analysis result field {key!r} must be a "
+                "non-empty string"
+            )
+    return dict(payload)
+
+
+def _run_isolated_capture_analysis(
+    *,
+    run_dir: Path,
+    request: Mapping[str, Any],
+    checkpoint: Mapping[str, Any],
+) -> dict[str, Any]:
+    request_path = run_dir / ANALYSIS_REQUEST_FILENAME
+    result_path = run_dir / ANALYSIS_RESULT_FILENAME
+    log_path = run_dir / ANALYSIS_WORKER_LOG_FILENAME
+    if request_path.exists() or result_path.exists():
+        raise PcBenchError(
+            "capture analysis artifacts already exist; refusing to overwrite "
+            f"the prior completed attempt in {run_dir}"
+        )
+    _write_json_atomic(request_path, request)
+    pending_checkpoint = _update_capture_checkpoint(
+        run_dir,
+        checkpoint,
+        state="analysis_pending",
+        analysis_request=_artifact_descriptor(request_path),
+    )
+    try:
+        returncode = _invoke_capture_analysis_worker(
+            request_path, result_path, log_path
+        )
+    except PcBenchError as exc:
+        _update_capture_checkpoint(
+            run_dir,
+            pending_checkpoint,
+            state="analysis_failed",
+            failure=str(exc),
+            analysis_worker_log=(
+                _artifact_descriptor(log_path)
+                if log_path.is_file()
+                else None
+            ),
+        )
+        raise
+    if returncode != 0:
+        message = (
+            "capture analysis worker exited "
+            f"{_format_worker_exit(returncode)}; raw capture, request, "
+            f"checkpoint, and worker log were preserved at {run_dir}"
+        )
+        _update_capture_checkpoint(
+            run_dir,
+            pending_checkpoint,
+            state="analysis_failed",
+            analysis_worker_returncode=returncode,
+            failure=message,
+            analysis_worker_log=_artifact_descriptor(log_path),
+        )
+        raise PcBenchError(message)
+    if not result_path.is_file():
+        message = (
+            "capture analysis worker exited 0 without writing the result; "
+            f"raw capture was preserved at {run_dir}"
+        )
+        _update_capture_checkpoint(
+            run_dir,
+            pending_checkpoint,
+            state="analysis_failed",
+            analysis_worker_returncode=returncode,
+            failure=message,
+            analysis_worker_log=_artifact_descriptor(log_path),
+        )
+        raise PcBenchError(message)
+    try:
+        payload = json.loads(result_path.read_text(encoding="utf-8"))
+        result = _validate_analysis_result(payload)
+    except (OSError, json.JSONDecodeError, PcBenchError) as exc:
+        message = (
+            f"capture analysis result is invalid; raw capture was preserved "
+            f"at {run_dir}: {exc}"
+        )
+        _update_capture_checkpoint(
+            run_dir,
+            pending_checkpoint,
+            state="analysis_failed",
+            analysis_worker_returncode=returncode,
+            failure=message,
+            analysis_worker_log=_artifact_descriptor(log_path),
+            analysis_result=_artifact_descriptor(result_path),
+        )
+        raise PcBenchError(message) from exc
+    _update_capture_checkpoint(
+        run_dir,
+        pending_checkpoint,
+        state="analysis_complete",
+        analysis_worker_returncode=returncode,
+        analysis_worker_log=_artifact_descriptor(log_path),
+        analysis_result=_artifact_descriptor(result_path),
+    )
+    return result
+
+
+def _read_process_samples_csv(path: Path) -> list[ProcessTreeSample]:
+    required = {
+        "elapsed_seconds",
+        "timestamp_utc",
+        "pids",
+        "private_working_set_mb",
+        "commit_size_mb",
+        "normalized_cpu_pct",
+    }
+    try:
+        with path.open("r", encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            fieldnames = reader.fieldnames
+            if fieldnames is None or not required.issubset(fieldnames):
+                raise PcBenchError(
+                    f"process sample CSV {path} is missing required columns"
+                )
+            samples: list[ProcessTreeSample] = []
+            for row_number, row in enumerate(reader, start=2):
+                if None in row:
+                    raise PcBenchError(
+                        f"process sample CSV row {row_number} has extra values"
+                    )
+                try:
+                    elapsed = float(row["elapsed_seconds"])
+                    private_mb = float(row["private_working_set_mb"])
+                    commit_mb = float(row["commit_size_mb"])
+                    cpu_pct = float(row["normalized_cpu_pct"])
+                    raw_pids = row["pids"].strip()
+                    pids = (
+                        tuple(
+                            int(part)
+                            for part in raw_pids.split(";")
+                            if part
+                        )
+                        if raw_pids
+                        else ()
+                    )
+                except (AttributeError, TypeError, ValueError) as exc:
+                    raise PcBenchError(
+                        f"process sample CSV row {row_number} is invalid: {exc}"
+                    ) from exc
+                values = (elapsed, private_mb, commit_mb, cpu_pct)
+                if (
+                    any(not math.isfinite(value) for value in values)
+                    or elapsed < 0.0
+                    or private_mb < 0.0
+                    or commit_mb < 0.0
+                    or not 0.0 <= cpu_pct <= 100.0
+                    or any(pid <= 0 for pid in pids)
+                ):
+                    raise PcBenchError(
+                        f"process sample CSV row {row_number} is out of range"
+                    )
+                timestamp_utc = row["timestamp_utc"]
+                if not timestamp_utc or not timestamp_utc.strip():
+                    raise PcBenchError(
+                        f"process sample CSV row {row_number} has no timestamp"
+                    )
+                samples.append(
+                    ProcessTreeSample(
+                        elapsed_seconds=elapsed,
+                        timestamp_utc=timestamp_utc,
+                        pids=tuple(sorted(set(pids))),
+                        private_working_set_mb=private_mb,
+                        commit_size_mb=commit_mb,
+                        normalized_cpu_pct=cpu_pct,
+                    )
+                )
+    except OSError as exc:
+        raise PcBenchError(
+            f"cannot read process sample CSV {path}: {exc}"
+        ) from exc
+    if not samples:
+        raise PcBenchError(f"process sample CSV contains no rows: {path}")
+    return samples
+
+
+def _request_file_path(
+    request_dir: Path, value: Any, *, field: str
+) -> Path:
+    if not isinstance(value, str) or not value.strip():
+        raise PcBenchError(f"analysis request {field} must be a file name")
+    name = Path(value)
+    if name.name != value or name.is_absolute():
+        raise PcBenchError(
+            f"analysis request {field} must stay inside the run directory"
+        )
+    path = (request_dir / name).resolve()
+    if path.parent != request_dir.resolve() or not path.is_file():
+        raise PcBenchError(
+            f"analysis request {field} does not identify a run artifact: {value}"
+        )
+    return path
+
+
+def _analyze_capture_request(request_path: Path) -> dict[str, Any]:
+    try:
+        request = json.loads(request_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PcBenchError(
+            f"cannot read capture analysis request {request_path}: {exc}"
+        ) from exc
+    if not isinstance(request, Mapping):
+        raise PcBenchError("capture analysis request must be a JSON object")
+    if request.get("schema_version") != ANALYSIS_WORKER_SCHEMA_VERSION:
+        raise PcBenchError(
+            "capture analysis request has an unsupported schema_version"
+        )
+    run_id = request.get("run_id")
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise PcBenchError("capture analysis request run_id is invalid")
+    try:
+        target_fps = float(request["target_fps"])
+        capture_seconds = float(request["capture_seconds"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PcBenchError(
+            f"capture analysis request timing fields are invalid: {exc}"
+        ) from exc
+    if (
+        not math.isfinite(target_fps)
+        or target_fps <= 0.0
+        or not math.isfinite(capture_seconds)
+        or capture_seconds <= 0.0
+    ):
+        raise PcBenchError(
+            "capture analysis request target_fps and capture_seconds must "
+            "be finite and > 0"
+        )
+    presentmon = request.get("presentmon")
+    process_samples = request.get("process_samples")
+    vram = request.get("vram")
+    if not all(
+        isinstance(section, Mapping)
+        for section in (presentmon, process_samples, vram)
+    ):
+        raise PcBenchError(
+            "capture analysis request sections must be JSON objects"
+        )
+    assert isinstance(presentmon, Mapping)
+    assert isinstance(process_samples, Mapping)
+    assert isinstance(vram, Mapping)
+    try:
+        trim_seconds = float(presentmon["trim_seconds"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PcBenchError(
+            f"capture analysis request trim_seconds is invalid: {exc}"
+        ) from exc
+    if not math.isfinite(trim_seconds) or trim_seconds < 0.0:
+        raise PcBenchError(
+            "capture analysis request trim_seconds must be finite and >= 0"
+        )
+    sample_start_qpc_ticks = presentmon.get("sample_start_qpc_ticks")
+    sample_end_qpc_ticks = presentmon.get("sample_end_qpc_ticks")
+    qpc_frequency_hz = presentmon.get("qpc_frequency_hz")
+    qpc_window_enabled = any(
+        value is not None
+        for value in (
+            sample_start_qpc_ticks,
+            sample_end_qpc_ticks,
+            qpc_frequency_hz,
+        )
+    )
+    if qpc_window_enabled:
+        if any(
+            value is None
+            for value in (
+                sample_start_qpc_ticks,
+                sample_end_qpc_ticks,
+                qpc_frequency_hz,
+            )
+        ):
+            raise PcBenchError(
+                "capture analysis request QPC window fields must be "
+                "provided together"
+            )
+        if (
+            isinstance(sample_start_qpc_ticks, bool)
+            or not isinstance(sample_start_qpc_ticks, int)
+            or sample_start_qpc_ticks < 0
+            or isinstance(sample_end_qpc_ticks, bool)
+            or not isinstance(sample_end_qpc_ticks, int)
+            or sample_end_qpc_ticks <= sample_start_qpc_ticks
+        ):
+            raise PcBenchError(
+                "capture analysis request QPC tick bounds are invalid"
+            )
+        if (
+            isinstance(qpc_frequency_hz, bool)
+            or not isinstance(qpc_frequency_hz, (int, float))
+            or not math.isfinite(float(qpc_frequency_hz))
+            or float(qpc_frequency_hz) <= 0.0
+        ):
+            raise PcBenchError(
+                "capture analysis request QPC frequency is invalid"
+            )
+        if trim_seconds != 0.0:
+            raise PcBenchError(
+                "capture analysis request with a QPC window requires "
+                "presentmon.trim_seconds == 0"
+            )
+    process_sample_start_elapsed = process_samples.get(
+        "sample_start_elapsed"
+    )
+    process_sample_end_elapsed = process_samples.get("sample_end_elapsed")
+    process_window_enabled = any(
+        value is not None
+        for value in (
+            process_sample_start_elapsed,
+            process_sample_end_elapsed,
+        )
+    )
+    if process_window_enabled:
+        if (
+            process_sample_start_elapsed is None
+            or process_sample_end_elapsed is None
+        ):
+            raise PcBenchError(
+                "capture analysis request process sample window bounds "
+                "must be provided together"
+            )
+        try:
+            process_window_start = float(process_sample_start_elapsed)
+            process_window_end = float(process_sample_end_elapsed)
+        except (TypeError, ValueError) as exc:
+            raise PcBenchError(
+                "capture analysis request process sample window is invalid"
+            ) from exc
+        if (
+            not math.isfinite(process_window_start)
+            or not math.isfinite(process_window_end)
+            or process_window_start < 0.0
+            or process_window_end <= process_window_start
+        ):
+            raise PcBenchError(
+                "capture analysis request process sample window is out of "
+                "range"
+            )
+    if qpc_window_enabled != process_window_enabled:
+        raise PcBenchError(
+            "capture analysis request QPC and process sample windows must "
+            "be enabled together"
+        )
+    presentmon_path = _request_file_path(
+        request_path.parent,
+        presentmon.get("file"),
+        field="presentmon.file",
+    )
+    process_path = _request_file_path(
+        request_path.parent,
+        process_samples.get("file"),
+        field="process_samples.file",
+    )
+    try:
+        if qpc_window_enabled:
+            presentmon_analysis = analyze_presentmon_csv(
+                presentmon_path,
+                trim_seconds=0.0,
+                target_fps=target_fps,
+                sample_start_qpc_ticks=sample_start_qpc_ticks,
+                sample_end_qpc_ticks=sample_end_qpc_ticks,
+                qpc_frequency_hz=float(qpc_frequency_hz),
+            )
+        else:
+            presentmon_analysis = analyze_presentmon_csv(
+                presentmon_path,
+                trim_seconds=trim_seconds,
+                target_fps=target_fps,
+            )
+        samples = _read_process_samples_csv(process_path)
+        if process_window_enabled:
+            effective_samples = [
+                sample
+                for sample in samples
+                if process_window_start + 1e-6
+                < sample.elapsed_seconds
+                <= process_window_end + 1e-6
+            ]
+        else:
+            effective_samples = [
+                sample
+                for sample in samples
+                if trim_seconds - 1e-6 <= sample.elapsed_seconds
+                <= capture_seconds - trim_seconds + 1e-6
+            ]
+        resources, resource_diagnostics = _resource_metrics(
+            effective_samples
+        )
+        vram_source = "disabled_no_counter_configured"
+        vram_enabled = vram.get("enabled")
+        if not isinstance(vram_enabled, bool):
+            raise PcBenchError(
+                "capture analysis request vram.enabled must be boolean"
+            )
+        if vram_enabled:
+            vram_path = _request_file_path(
+                request_path.parent,
+                vram.get("file"),
+                field="vram.file",
+            )
+            try:
+                vram_trim_seconds = float(vram["trim_seconds"])
+                vram_duration_seconds = float(vram["duration_seconds"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise PcBenchError(
+                    f"capture analysis request VRAM timing is invalid: {exc}"
+                ) from exc
+            if (
+                not math.isfinite(vram_trim_seconds)
+                or vram_trim_seconds < 0.0
+                or not math.isfinite(vram_duration_seconds)
+                or vram_duration_seconds <= 0.0
+            ):
+                raise PcBenchError(
+                    "capture analysis request VRAM timing is out of range"
+                )
+            observed_pids = {
+                pid
+                for sample in effective_samples
+                for pid in sample.pids
+            }
+            resources["vram_median_mb"] = parse_typeperf_vram_csv(
+                vram_path,
+                sorted(observed_pids),
+                trim_seconds=vram_trim_seconds,
+                duration_seconds=vram_duration_seconds,
+            )
+            vram_source = "windows_typeperf_gpu_process_memory"
+    except (
+        PresentMonParseError,
+        VramProbeError,
+        PcBenchError,
+    ) as exc:
+        raise PcBenchError(
+            f"capture analysis failed for run {run_id}: {exc}"
+        ) from exc
+    return {
+        "schema_version": ANALYSIS_WORKER_SCHEMA_VERSION,
+        "run_id": run_id,
+        "frame_pacing": presentmon_analysis.metrics,
+        "resources": resources,
+        "resource_diagnostics": resource_diagnostics,
+        "vram_source": vram_source,
+        "presentmon_diagnostics": {
+            "interval_column": presentmon_analysis.interval_column,
+            "time_column": presentmon_analysis.time_column,
+            "trimmed_rows": presentmon_analysis.trimmed_rows,
+            "dropped_rows_removed": (
+                presentmon_analysis.dropped_rows_removed
+            ),
+            "window_mode": presentmon_analysis.window_mode,
+            "qpc_time_column": presentmon_analysis.qpc_time_column,
+            "sample_start_qpc_ticks": (
+                presentmon_analysis.sample_start_qpc_ticks
+            ),
+            "sample_end_qpc_ticks": (
+                presentmon_analysis.sample_end_qpc_ticks
+            ),
+            "qpc_frequency_hz": presentmon_analysis.qpc_frequency_hz,
+        },
+    }
+
+
+def _analysis_worker_main(argv: Sequence[str]) -> int:
+    if len(argv) != 2:
+        print(
+            "analysis worker requires request and result JSON paths",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        result = _analyze_capture_request(Path(argv[0]))
+        _write_json_atomic(Path(argv[1]), result)
+    except Exception:  # noqa: BLE001 - crash diagnostics must stay in log
+        traceback.print_exc()
+        return 1
+    return 0
+
+
 def parse_typeperf_vram_csv(
     csv_path: str | Path,
     observed_pids: Sequence[int],
@@ -1966,10 +2709,6 @@ def _run_single_round(
                     f"PresentMon exited with code {presentmon_process.returncode}: "
                     f"{detail}"
                 )
-            presentmon_lost_etw_events = _enforce_presentmon_lost_etw_limit(
-                presentmon_log,
-                config.presentmon_lost_etw_events_limit,
-            )
 
             if vram_process is not None:
                 try:
@@ -1985,81 +2724,6 @@ def _run_single_round(
                         f"{detail}"
                     )
 
-            if workload.workload_id == "S1":
-                assert s1_capture_session is not None
-                assert s1_sample_start_qpc_ticks is not None
-                assert s1_sample_end_qpc_ticks is not None
-                presentmon_analysis = analyze_presentmon_csv(
-                    presentmon_csv,
-                    trim_seconds=0.0,
-                    target_fps=target_fps,
-                    sample_start_qpc_ticks=s1_sample_start_qpc_ticks,
-                    sample_end_qpc_ticks=s1_sample_end_qpc_ticks,
-                    qpc_frequency_hz=(
-                        s1_capture_session.qpc_frequency_hz
-                    ),
-                )
-            else:
-                presentmon_analysis = analyze_presentmon_csv(
-                    presentmon_csv,
-                    trim_seconds=PRESENTMON_TRIM_PADDING_SECONDS,
-                    target_fps=target_fps,
-                )
-            frame_budget_ms = 1000.0 / target_fps
-            jank_gt_1_5x_budget_threshold_ms = (
-                JANK_BUDGET_MULTIPLIER * frame_budget_ms
-            )
-            if workload.workload_id == "S1":
-                assert s1_sample_start_elapsed is not None
-                assert s1_sample_end_elapsed is not None
-                effective_samples = [
-                    sample
-                    for sample in samples
-                    if s1_sample_start_elapsed + 1e-6
-                    < sample.elapsed_seconds
-                    <= s1_sample_end_elapsed + 1e-6
-                ]
-            else:
-                effective_samples = [
-                    sample
-                    for sample in samples
-                    if PRESENTMON_TRIM_PADDING_SECONDS - 1e-6
-                    <= sample.elapsed_seconds
-                    <= workload.capture_seconds
-                    - PRESENTMON_TRIM_PADDING_SECONDS
-                    + 1e-6
-                ]
-            resources, resource_diagnostics = _resource_metrics(
-                effective_samples
-            )
-            observed_pids = {
-                pid for sample in effective_samples for pid in sample.pids
-            }
-            vram_source = "disabled_no_counter_configured"
-            if config.vram_counter_path is not None:
-                resources["vram_median_mb"] = parse_typeperf_vram_csv(
-                    vram_csv,
-                    sorted(observed_pids),
-                    trim_seconds=(
-                        0.0
-                        if workload.workload_id == "S1"
-                        else PRESENTMON_TRIM_PADDING_SECONDS
-                    ),
-                    duration_seconds=(
-                        workload.sample_seconds
-                        if workload.workload_id == "S1"
-                        else workload.capture_seconds
-                    ),
-                )
-                vram_source = "windows_typeperf_gpu_process_memory"
-
-            latency_ms = {
-                "cold_start_tti": None,
-                "save_load": None,
-                "night_ui_open": None,
-            }
-            if d2_capture is not None:
-                latency_ms[d2_capture.kind] = d2_capture.latency_ms
             steady_state_metadata: dict[str, Any] = {}
             if workload.workload_id == "S1":
                 assert s1_capture_session is not None
@@ -2112,12 +2776,108 @@ def _run_single_round(
                         "confirmation"
                     ),
                 }
+            capture_checkpoint = _write_capture_checkpoint(
+                run_dir=run_dir,
+                run_id=run_id,
+                timestamp_utc=timestamp.isoformat().replace("+00:00", "Z"),
+                engine_id=target.engine_id,
+                workload_id=workload.workload_id,
+                round_index=round_index,
+                cache_state=cache_state,
+                config_sha256=config.digest,
+                target_fps=target_fps,
+                sample_seconds=workload.sample_seconds,
+                capture_seconds=workload.capture_seconds,
+                steady_state_metadata=steady_state_metadata,
+            )
+            try:
+                presentmon_lost_etw_events = (
+                    _enforce_presentmon_lost_etw_limit(
+                        presentmon_log,
+                        config.presentmon_lost_etw_events_limit,
+                    )
+                )
+            except PcBenchError as exc:
+                _update_capture_checkpoint(
+                    run_dir,
+                    capture_checkpoint,
+                    state="capture_rejected",
+                    failure=str(exc),
+                )
+                raise
+            capture_checkpoint = _update_capture_checkpoint(
+                run_dir,
+                capture_checkpoint,
+                state="capture_complete",
+                presentmon_lost_etw_events=presentmon_lost_etw_events,
+            )
+            if workload.workload_id == "S1":
+                assert s1_capture_session is not None
+                assert s1_sample_start_qpc_ticks is not None
+                assert s1_sample_end_qpc_ticks is not None
+                assert s1_sample_start_elapsed is not None
+                assert s1_sample_end_elapsed is not None
+                analysis_request = _build_analysis_request(
+                    run_id=run_id,
+                    workload=workload,
+                    target_fps=target_fps,
+                    vram_enabled=config.vram_counter_path is not None,
+                    presentmon_trim_seconds=0.0,
+                    sample_start_qpc_ticks=s1_sample_start_qpc_ticks,
+                    sample_end_qpc_ticks=s1_sample_end_qpc_ticks,
+                    qpc_frequency_hz=(
+                        s1_capture_session.qpc_frequency_hz
+                    ),
+                    process_sample_start_elapsed=(
+                        s1_sample_start_elapsed
+                    ),
+                    process_sample_end_elapsed=s1_sample_end_elapsed,
+                    vram_trim_seconds=0.0,
+                    vram_duration_seconds=workload.sample_seconds,
+                )
+            else:
+                analysis_request = _build_analysis_request(
+                    run_id=run_id,
+                    workload=workload,
+                    target_fps=target_fps,
+                    vram_enabled=config.vram_counter_path is not None,
+                )
+            analysis_result = _run_isolated_capture_analysis(
+                run_dir=run_dir,
+                request=analysis_request,
+                checkpoint=capture_checkpoint,
+            )
+            if analysis_result["run_id"] != run_id:
+                raise PcBenchError(
+                    "capture analysis result run_id does not match the run"
+                )
+            presentmon_metrics = dict(analysis_result["frame_pacing"])
+            resources = dict(analysis_result["resources"])
+            resource_diagnostics = dict(
+                analysis_result["resource_diagnostics"]
+            )
+            presentmon_diagnostics = dict(
+                analysis_result["presentmon_diagnostics"]
+            )
+            vram_source = str(analysis_result["vram_source"])
+            frame_budget_ms = 1000.0 / target_fps
+            jank_gt_1_5x_budget_threshold_ms = (
+                JANK_BUDGET_MULTIPLIER * frame_budget_ms
+            )
+
+            latency_ms = {
+                "cold_start_tti": None,
+                "save_load": None,
+                "night_ui_open": None,
+            }
+            if d2_capture is not None:
+                latency_ms[d2_capture.kind] = d2_capture.latency_ms
             summary = {
                 "suite": SUITE_NAME,
                 "run_id": run_id,
                 "storage": context.storage.summary_fields(),
                 "latency_ms": latency_ms,
-                "frame_pacing": presentmon_analysis.metrics,
+                "frame_pacing": presentmon_metrics,
                 "resources": resources,
                 "power_thermal": {
                     "duration_sec": None,
@@ -2163,27 +2923,34 @@ def _run_single_round(
                         if workload.workload_id == "S1"
                         else PRESENTMON_TRIM_PADDING_SECONDS
                     ),
-                    "presentmon_interval_column": presentmon_analysis.interval_column,
-                    "presentmon_time_column": presentmon_analysis.time_column,
-                    "presentmon_window_mode": getattr(
-                        presentmon_analysis, "window_mode", "trim"
+                    "presentmon_interval_column": (
+                        presentmon_diagnostics["interval_column"]
                     ),
-                    "presentmon_qpc_time_column": getattr(
-                        presentmon_analysis, "qpc_time_column", None
+                    "presentmon_time_column": (
+                        presentmon_diagnostics["time_column"]
                     ),
-                    "presentmon_sample_start_qpc_ticks": getattr(
-                        presentmon_analysis,
-                        "sample_start_qpc_ticks",
-                        None,
+                    "presentmon_rows_trimmed": (
+                        presentmon_diagnostics["trimmed_rows"]
                     ),
-                    "presentmon_sample_end_qpc_ticks": getattr(
-                        presentmon_analysis,
-                        "sample_end_qpc_ticks",
-                        None,
+                    "presentmon_window_mode": presentmon_diagnostics.get(
+                        "window_mode", "trim"
                     ),
-                    "presentmon_rows_trimmed": presentmon_analysis.trimmed_rows,
+                    "presentmon_qpc_time_column": (
+                        presentmon_diagnostics.get("qpc_time_column")
+                    ),
+                    "presentmon_sample_start_qpc_ticks": (
+                        presentmon_diagnostics.get(
+                            "sample_start_qpc_ticks"
+                        )
+                    ),
+                    "presentmon_sample_end_qpc_ticks": (
+                        presentmon_diagnostics.get("sample_end_qpc_ticks")
+                    ),
+                    "presentmon_qpc_frequency_hz": (
+                        presentmon_diagnostics.get("qpc_frequency_hz")
+                    ),
                     "presentmon_dropped_rows_removed": (
-                        presentmon_analysis.dropped_rows_removed
+                        presentmon_diagnostics["dropped_rows_removed"]
                     ),
                     "presentmon_target_fps": target_fps,
                     "presentmon_frame_budget_ms": frame_budget_ms,
@@ -2213,6 +2980,25 @@ def _run_single_round(
             validate_summary_metrics(summary)
             _write_json_atomic(run_dir / "run_meta.json", meta)
             _write_json_atomic(run_dir / "summary_metrics.json", summary)
+            _update_capture_checkpoint(
+                run_dir,
+                capture_checkpoint,
+                state="run_complete",
+                analysis_worker_returncode=0,
+                analysis_worker_log=_artifact_descriptor(
+                    run_dir / ANALYSIS_WORKER_LOG_FILENAME
+                ),
+                analysis_request=_artifact_descriptor(
+                    run_dir / ANALYSIS_REQUEST_FILENAME
+                ),
+                analysis_result=_artifact_descriptor(
+                    run_dir / ANALYSIS_RESULT_FILENAME
+                ),
+                run_meta=_artifact_descriptor(run_dir / "run_meta.json"),
+                summary_metrics=_artifact_descriptor(
+                    run_dir / "summary_metrics.json"
+                ),
+            )
             return run_dir, summary
         finally:
             if script_process is not None and script_process.poll() is None:
@@ -2515,7 +3301,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "--analysis-worker":
+        return _analysis_worker_main(raw_argv[1:])
+    args = parse_args(raw_argv)
     if args.rounds < 1:
         print("run_pc_bench failed: --rounds must be >= 1", file=sys.stderr)
         return 2

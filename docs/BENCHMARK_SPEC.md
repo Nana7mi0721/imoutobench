@@ -245,6 +245,10 @@ S3c 是预留给后续版本的**非计分观测场景**，不进入 `configs/sc
 
 PC 组正式采集若 PresentMon 报告 ETW 丢事件，必须在 `run_meta.json` 顶层记录可选的 `presentmon_lost_etw_events`（非负整数，为 `presentmon.log` 中所有 `warning: N ETW events were lost.` 的累计值）。历史批次和 Android 批次可缺省该字段，不得导致 Schema 校验失败。PC 配置以 `presentmon_lost_etw_events_limit`（默认 `0`，严格失败）控制门禁；超过阈值时正式采集必须非零退出并保留现场，不得生成可计分汇总。
 
+PC 组在 PresentMon、目标进程及辅助采样器全部结束后，必须先原子落盘 `capture_state.json` 并登记原始 CSV 的大小与 SHA-256，再进入解析和汇总。解析、资源统计与 VRAM 对齐必须在独立 Python 子进程中执行，请求和结果分别保存为 `analysis_request.json`、`analysis_result.json`，子进程标准输出与原生崩溃诊断保存在 `analysis_worker.log`。状态至少区分 `capture_complete`、`capture_rejected`、`analysis_pending`、`analysis_failed`、`analysis_complete` 与 `run_complete`。
+
+若分析子进程异常退出（包括 Windows `0xC0000005`），运行器必须记录退出码与非零失败、保留原始采集/检查点/请求/日志，并且不得写出可计分 `summary_metrics.json`，也不得覆盖该 run 目录后重试。历史批次缺少上述可选审计文件时仍应正常读取和校验。
+
 Android `collection` 段必须保留采集环境与实际通道证据，至少包括：
 
 ```json
