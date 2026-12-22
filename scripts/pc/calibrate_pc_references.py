@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import subprocess
 import sys
 import time
+from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -22,6 +24,7 @@ from scripts.pc.window_capture import (  # noqa: E402
     find_main_window,
     focus_window,
 )
+from scripts.pc.windows_ctypes import load_windows_dll  # noqa: E402
 from scripts.pc.run_pc_bench import PcBenchError, load_pc_config  # noqa: E402
 
 DEFAULT_CONFIG_PATH = "configs/pc_targets.json"
@@ -205,11 +208,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _park_cursor(rect) -> None:
-    import ctypes
-
-    user32 = ctypes.windll.user32
-    user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-    user32.SetCursorPos(max(0, rect.left - 24), max(0, rect.top - 24))
+    user32 = load_windows_dll("user32")
+    set_cursor_position = user32.SetCursorPos
+    set_cursor_position.argtypes = [ctypes.c_int, ctypes.c_int]
+    set_cursor_position.restype = wintypes.BOOL
+    set_cursor_position(max(0, rect.left - 24), max(0, rect.top - 24))
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
+from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -29,6 +30,7 @@ from scripts.pc.window_capture import (
     find_main_window,
     move_window_client_to,
 )
+from scripts.pc.windows_ctypes import load_windows_dll
 
 D2_LATENCY_KINDS = ("cold_start_tti", "save_load", "night_ui_open")
 D2_EVENT_FILE_ENV = "IMB_D2_EVENT_FILE"
@@ -87,7 +89,7 @@ class _WindowsQpcClock:
             raise LatencyCaptureError(
                 "PresentMon QPC alignment requires Windows"
             )
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = load_windows_dll("kernel32")
         self._query_counter = kernel32.QueryPerformanceCounter
         self._query_counter.argtypes = [ctypes.POINTER(ctypes.c_longlong)]
         self._query_counter.restype = ctypes.c_int
@@ -761,13 +763,11 @@ def start_cold_start_tti_capture(
 
 def _park_cursor_outside(rect: WindowRect) -> None:
     """Move the pointer off the client area so it cannot alter the frames."""
-    import ctypes
-    from ctypes import wintypes
-
-    user32 = ctypes.windll.user32
-    user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-    user32.SetCursorPos.restype = wintypes.BOOL
-    user32.SetCursorPos(max(0, rect.left - 24), max(0, rect.top - 24))
+    user32 = load_windows_dll("user32")
+    set_cursor_position = user32.SetCursorPos
+    set_cursor_position.argtypes = [ctypes.c_int, ctypes.c_int]
+    set_cursor_position.restype = wintypes.BOOL
+    set_cursor_position(max(0, rect.left - 24), max(0, rect.top - 24))
 
 
 class _TimerResolution:
@@ -779,18 +779,26 @@ class _TimerResolution:
 
     def __enter__(self) -> "_TimerResolution":
         try:
-            import ctypes
-
-            self._winmm = ctypes.windll.winmm
-            self._active = bool(self._winmm.timeBeginPeriod(1))
+            self._winmm = load_windows_dll("winmm")
+            begin_period = self._winmm.timeBeginPeriod
+            begin_period.argtypes = [wintypes.UINT]
+            begin_period.restype = wintypes.UINT
+            self._active = int(begin_period(1)) == 0
         except (AttributeError, OSError):
             self._active = False
         return self
 
     def __exit__(self, *_exc: object) -> None:
         if self._active and self._winmm is not None:
-            self._winmm.timeEndPeriod(1)
-            self._active = False
+            try:
+                end_period = self._winmm.timeEndPeriod
+                end_period.argtypes = [wintypes.UINT]
+                end_period.restype = wintypes.UINT
+                end_period(1)
+            except (AttributeError, OSError):
+                pass
+            finally:
+                self._active = False
 
 
 def _wait_for_window(

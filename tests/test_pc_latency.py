@@ -36,6 +36,40 @@ from scripts.pc.run_pc_bench import (
 from scripts.pc.window_capture import WindowRect
 
 
+def test_timer_resolution_treats_zero_begin_result_as_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.pc.latency_capture as latency_capture_module
+
+    events: list[tuple[str, int]] = []
+
+    class _FakeApiFunction:
+        argtypes: object = None
+        restype: object = None
+
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def __call__(self, period: int) -> int:
+            events.append((self.name, period))
+            return 0
+
+    class _FakeWinmm:
+        timeBeginPeriod = _FakeApiFunction("begin")
+        timeEndPeriod = _FakeApiFunction("end")
+
+    monkeypatch.setattr(
+        latency_capture_module,
+        "load_windows_dll",
+        lambda name: _FakeWinmm(),
+    )
+
+    with latency_capture_module._TimerResolution():
+        assert events == [("begin", 1)]
+
+    assert events == [("begin", 1), ("end", 1)]
+
+
 class _PcSink:
     def __init__(self) -> None:
         self.events: list[str] = []

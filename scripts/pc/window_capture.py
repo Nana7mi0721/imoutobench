@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from scripts.pc.windows_ctypes import load_windows_dll
+
 SRCCOPY = 0x00CC0020
 DIB_RGB_COLORS = 0
 BI_RGB = 0
@@ -60,14 +62,23 @@ def enable_dpi_awareness() -> None:
     if os.name != "nt":
         return
     try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(
-            ctypes.c_void_p(-4)
-        )
+        user32 = load_windows_dll("user32")
+        set_awareness_context = user32.SetProcessDpiAwarenessContext
+        set_awareness_context.argtypes = [ctypes.c_void_p]
+        set_awareness_context.restype = wintypes.BOOL
+        if set_awareness_context(ctypes.c_void_p(-4)):
+            return
     except (AttributeError, OSError):
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except (AttributeError, OSError):
-            pass
+        pass
+
+    try:
+        shcore = load_windows_dll("shcore")
+        set_awareness = shcore.SetProcessDpiAwareness
+        set_awareness.argtypes = [ctypes.c_int]
+        set_awareness.restype = ctypes.c_long
+        set_awareness(2)
+    except (AttributeError, OSError):
+        pass
 
 
 def find_main_window(
@@ -81,7 +92,7 @@ def find_main_window(
         raise WindowCaptureError("window capture requires Windows")
     if process_id <= 0:
         raise WindowCaptureError("process_id must be a positive integer")
-    user32 = ctypes.windll.user32
+    user32 = load_windows_dll("user32")
     user32.GetWindowThreadProcessId.argtypes = [
         wintypes.HWND,
         ctypes.POINTER(wintypes.DWORD),
@@ -94,10 +105,11 @@ def find_main_window(
         ctypes.POINTER(wintypes.RECT),
     ]
     user32.GetClientRect.restype = wintypes.BOOL
-    user32.EnumWindows.restype = wintypes.BOOL
     callback_type = ctypes.WINFUNCTYPE(
         wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
     )
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
     deadline = time.monotonic() + timeout_seconds
     while True:
         candidates: list[tuple[int, int]] = []
@@ -137,7 +149,7 @@ def client_rect_on_screen(window_handle: int) -> WindowRect:
     """Return the client area of a window in screen coordinates."""
     if os.name != "nt":
         raise WindowCaptureError("window capture requires Windows")
-    user32 = ctypes.windll.user32
+    user32 = load_windows_dll("user32")
     user32.GetClientRect.argtypes = [
         wintypes.HWND,
         ctypes.POINTER(wintypes.RECT),
@@ -191,8 +203,8 @@ class WindowFrameCapture:
             raise WindowCaptureError("window capture requires Windows")
         if width <= 0 or height <= 0:
             raise WindowCaptureError("capture dimensions must be positive")
-        self.user32 = ctypes.windll.user32
-        self.gdi32 = ctypes.windll.gdi32
+        self.user32 = load_windows_dll("user32")
+        self.gdi32 = load_windows_dll("gdi32")
         self.user32.GetDC.argtypes = [wintypes.HWND]
         self.user32.GetDC.restype = wintypes.HDC
         self.user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
@@ -233,7 +245,9 @@ class WindowFrameCapture:
         ]
         self.gdi32.GetDIBits.restype = ctypes.c_int
         self.gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        self.gdi32.DeleteObject.restype = wintypes.BOOL
         self.gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        self.gdi32.DeleteDC.restype = wintypes.BOOL
 
         self.window_handle = int(window_handle)
         self.width = int(width)
@@ -332,7 +346,7 @@ def focus_window(window_handle: int) -> None:
     """Bring a window to the foreground so its client area is not covered."""
     if os.name != "nt":
         return
-    user32 = ctypes.windll.user32
+    user32 = load_windows_dll("user32")
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.SetForegroundWindow.restype = wintypes.BOOL
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -352,7 +366,7 @@ def move_window_client_to(window_handle: int, x: int, y: int) -> None:
     """
     if os.name != "nt":
         return
-    user32 = ctypes.windll.user32
+    user32 = load_windows_dll("user32")
     user32.GetWindowRect.argtypes = [
         wintypes.HWND,
         ctypes.POINTER(wintypes.RECT),

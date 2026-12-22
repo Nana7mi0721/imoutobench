@@ -69,6 +69,85 @@ def test_presentmon_timed_stop_finishes_within_exit_grace() -> None:
     assert PRESENTMON_EXIT_GRACE_SECONDS > PRESENTMON_TIMED_STOP_MARGIN_SECONDS
 
 
+def test_wait_for_presentmon_timeout_forces_cleanup_and_stops_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import scripts.pc.run_pc_bench as run_pc_bench_module
+
+    events: list[object] = []
+
+    class _StuckPresentMon:
+        returncode: int | None = None
+
+        def __init__(self) -> None:
+            self.terminated = False
+
+        def poll(self) -> int | None:
+            return None if not self.terminated else 0
+
+        def wait(self, timeout: float) -> int:
+            if not self.terminated:
+                raise run_pc_bench_module.subprocess.TimeoutExpired(
+                    "PresentMon.exe",
+                    timeout,
+                )
+            self.returncode = 0
+            return 0
+
+        def terminate(self) -> None:
+            events.append("terminate")
+            self.terminated = True
+
+        def kill(self) -> None:
+            events.append("kill")
+            self.terminated = True
+
+    monkeypatch.setattr(
+        run_pc_bench_module,
+        "_stop_presentmon_session",
+        lambda name: events.append(("stop_session", name)),
+    )
+
+    with pytest.raises(
+        PcBenchError,
+        match="did not exit after the target process ended",
+    ):
+        run_pc_bench_module._wait_for_presentmon_exit(
+            _StuckPresentMon(),  # type: ignore[arg-type]
+            timeout_seconds=0.01,
+            session_name="ImoutoBench_test",
+            log_path=tmp_path / "presentmon.log",
+        )
+
+    assert events == ["terminate", ("stop_session", "ImoutoBench_test")]
+
+
+def test_process_tree_sampler_rejects_subminimum_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.pc.run_pc_bench as run_pc_bench_module
+
+    ticks = iter((100.0, 100.1))
+    monkeypatch.setattr(
+        run_pc_bench_module.time,
+        "monotonic",
+        lambda: next(ticks),
+    )
+    monkeypatch.setattr(
+        run_pc_bench_module.psutil,
+        "cpu_count",
+        lambda logical=True: 8,
+    )
+
+    sampler = run_pc_bench_module.ProcessTreeSampler(1234)
+    with pytest.raises(
+        PcBenchError,
+        match="process tree samples must be at least",
+    ):
+        sampler.sample(0.1)
+
+
 def test_list_running_presentmon_sessions_parses_logman_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -5,7 +5,6 @@ import codecs
 import contextlib
 import csv
 import ctypes
-import gc
 import hashlib
 import importlib.metadata
 import json
@@ -38,6 +37,7 @@ from scripts.pc.presentmon_parser import (  # noqa: E402
     PresentMonParseError,
     analyze_presentmon_csv,
 )
+from scripts.pc.windows_ctypes import load_windows_dll  # noqa: E402
 from scripts.pc.latency_capture import (  # noqa: E402
     ColdStartTtiCaptureSession,
     D2ReferenceSettings,
@@ -80,6 +80,7 @@ PRESENTMON_STARTUP_WAIT_SECONDS = 1.0
 PRESENTMON_TIMED_STOP_MARGIN_SECONDS = 10.0
 D2_WINDOW_TIMEOUT_SECONDS = 60.0
 PROCESS_SAMPLE_INTERVAL_SECONDS = 1.0
+MIN_PROCESS_SAMPLE_WALL_DELTA_SECONDS = 0.25
 TARGET_TERMINATE_GRACE_SECONDS = 5.0
 PRESENTMON_EXIT_GRACE_SECONDS = 30.0
 TYPEPERF_EXIT_GRACE_SECONDS = 5.0
@@ -498,7 +499,11 @@ def is_windows_admin(os_name: str | None = None) -> bool:
     if actual_os != "nt":
         return False
     try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        shell32 = load_windows_dll("shell32")
+        is_user_an_admin = shell32.IsUserAnAdmin
+        is_user_an_admin.argtypes = []
+        is_user_an_admin.restype = ctypes.c_bool
+        return bool(is_user_an_admin())
     except (AttributeError, OSError):
         return False
 
@@ -615,19 +620,31 @@ def detect_presentmon_version(presentmon_cli_path: Path) -> str:
 
 
 def _enable_dpi_awareness() -> None:
-    user32 = ctypes.windll.user32
     try:
-        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        user32 = load_windows_dll("user32")
+        set_awareness_context = user32.SetProcessDpiAwarenessContext
+        set_awareness_context.argtypes = [ctypes.c_void_p]
+        set_awareness_context.restype = ctypes.c_bool
+        if set_awareness_context(ctypes.c_void_p(-4)):
+            return
     except (AttributeError, OSError):
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except (AttributeError, OSError):
-            pass
+        pass
+
+    try:
+        shcore = load_windows_dll("shcore")
+        set_awareness = shcore.SetProcessDpiAwareness
+        set_awareness.argtypes = [ctypes.c_int]
+        set_awareness.restype = ctypes.c_long
+        set_awareness(2)
+    except (AttributeError, OSError):
+        pass
 
 
 def _desktop_display_metrics() -> tuple[str, float]:
     _enable_dpi_awareness()
-    user32 = ctypes.windll.user32
+    user32 = load_windows_dll("user32")
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
     width = int(user32.GetSystemMetrics(0))
     height = int(user32.GetSystemMetrics(1))
     if width <= 0 or height <= 0:
@@ -636,21 +653,29 @@ def _desktop_display_metrics() -> tuple[str, float]:
     dpi = 0
     try:
         get_dpi_for_system = user32.GetDpiForSystem
+        get_dpi_for_system.argtypes = []
         get_dpi_for_system.restype = ctypes.c_uint
         dpi = int(get_dpi_for_system())
     except (AttributeError, OSError):
         dpi = 0
     if dpi <= 0:
+        device_context = None
         try:
+            user32.GetDC.argtypes = [ctypes.c_void_p]
             user32.GetDC.restype = ctypes.c_void_p
-            gdi32 = ctypes.windll.gdi32
+            user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            user32.ReleaseDC.restype = ctypes.c_int
+            gdi32 = load_windows_dll("gdi32")
             gdi32.GetDeviceCaps.argtypes = [ctypes.c_void_p, ctypes.c_int]
             gdi32.GetDeviceCaps.restype = ctypes.c_int
             device_context = user32.GetDC(None)
-            dpi = int(gdi32.GetDeviceCaps(device_context, 88))
-            user32.ReleaseDC(None, device_context)
+            if device_context:
+                dpi = int(gdi32.GetDeviceCaps(device_context, 88))
         except (AttributeError, OSError):
             dpi = 0
+        finally:
+            if device_context:
+                user32.ReleaseDC(None, device_context)
     if dpi <= 0:
         raise MetadataCollectionError("cannot determine Windows display scaling")
     return f"{width}x{height}", 100.0 * dpi / 96.0
@@ -688,7 +713,7 @@ class _DevMode(ctypes.Structure):
 
 def _primary_display_refresh_hz() -> float | None:
     """Read the refresh rate of the display the benchmark actually runs on."""
-    user32 = ctypes.windll.user32
+    user32 = load_windows_dll("user32")
     try:
         user32.EnumDisplaySettingsW.argtypes = [
             ctypes.c_wchar_p,
@@ -895,7 +920,12 @@ class ProcessTreeSampler:
 
     def sample(self, elapsed_seconds: float) -> ProcessTreeSample:
         now = time.monotonic()
-        wall_delta = max(now - self._previous_wall, 1e-9)
+        wall_delta = now - self._previous_wall
+        if wall_delta < MIN_PROCESS_SAMPLE_WALL_DELTA_SECONDS:
+            raise PcBenchError(
+                "process tree samples must be at least "
+                f"{MIN_PROCESS_SAMPLE_WALL_DELTA_SECONDS:g}s apart"
+            )
         processes = self._snapshot_processes()
         private_bytes = 0
         commit_bytes = 0
@@ -2165,6 +2195,38 @@ def _stop_presentmon_session(session_name: str) -> None:
         pass
 
 
+def _wait_for_presentmon_exit(
+    process: subprocess.Popen[Any],
+    timeout_seconds: float,
+    session_name: str,
+    log_path: Path,
+) -> None:
+    try:
+        process.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired as exc:
+        cleanup_error = ""
+        try:
+            _stop_helper_process(
+                process,
+                TARGET_TERMINATE_GRACE_SECONDS,
+                "PresentMon",
+            )
+        except (OSError, PcBenchError) as stop_exc:
+            cleanup_error = str(stop_exc)
+        finally:
+            _stop_presentmon_session(session_name)
+        message = "PresentMon did not exit after the target process ended"
+        if cleanup_error:
+            message += f"; forced cleanup failed: {cleanup_error}"
+        raise PcBenchError(message) from exc
+
+    if process.returncode != 0:
+        detail = _read_text_tail(log_path)
+        raise PcBenchError(
+            f"PresentMon exited with code {process.returncode}: {detail}"
+        )
+
+
 def _write_process_samples_csv(
     path: Path, samples: Sequence[ProcessTreeSample]
 ) -> None:
@@ -2529,6 +2591,7 @@ def _run_single_round(
                 start_presentmon()
                 assert presentmon_process is not None
                 capture_start = time.monotonic()
+                last_sample_at = capture_start
                 deadline = capture_start + workload.capture_seconds
                 workload_start = (
                     capture_start + PRESENTMON_TRIM_PADDING_SECONDS
@@ -2633,8 +2696,11 @@ def _run_single_round(
                         f"typeperf exited early with code "
                         f"{vram_process.returncode}: {detail}"
                     )
-                samples.append(sampler.sample(time.monotonic() - capture_start))
-                _write_process_samples_csv(process_csv, samples)
+                sample_now = time.monotonic()
+                if sample_now - last_sample_at >= PROCESS_SAMPLE_INTERVAL_SECONDS:
+                    samples.append(sampler.sample(sample_now - capture_start))
+                    _write_process_samples_csv(process_csv, samples)
+                    last_sample_at = sample_now
 
             if workload.workload_id == "S1":
                 assert s1_capture_session is not None
@@ -2711,18 +2777,12 @@ def _run_single_round(
                     - time.monotonic()
                     + PRESENTMON_TIMED_STOP_MARGIN_SECONDS,
                 )
-            try:
-                presentmon_process.wait(timeout=presentmon_wait_seconds)
-            except subprocess.TimeoutExpired as exc:
-                raise PcBenchError(
-                    "PresentMon did not exit after the target process ended"
-                ) from exc
-            if presentmon_process.returncode != 0:
-                detail = _read_text_tail(presentmon_log)
-                raise PcBenchError(
-                    f"PresentMon exited with code {presentmon_process.returncode}: "
-                    f"{detail}"
-                )
+            _wait_for_presentmon_exit(
+                presentmon_process,
+                presentmon_wait_seconds,
+                session_name,
+                presentmon_log,
+            )
 
             if vram_process is not None:
                 try:
@@ -3316,11 +3376,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    # CPython 3.10 can fault inside the cyclic GC after a cold-start capture
-    # (STATUS_ACCESS_VIOLATION in json.dumps); disabling auto-collection keeps
-    # the capture process alive without touching the measured game process.
-    if os.environ.get("IMB_PC_DISABLE_GC") == "1":
-        gc.disable()
     if raw_argv and raw_argv[0] == "--analysis-worker":
         return _analysis_worker_main(raw_argv[1:])
     args = parse_args(raw_argv)
