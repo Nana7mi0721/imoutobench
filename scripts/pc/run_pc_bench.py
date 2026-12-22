@@ -5,6 +5,7 @@ import codecs
 import contextlib
 import csv
 import ctypes
+import gc
 import hashlib
 import importlib.metadata
 import json
@@ -2320,6 +2321,7 @@ def _run_single_round(
     session_name = f"ImoutoBench_{run_id}_{uuid.uuid4().hex[:8]}"
 
     presentmon_process: subprocess.Popen[Any] | None = None
+    presentmon_timed_stop_monotonic: float | None = None
     target_process: subprocess.Popen[Any] | None = None
     vram_process: subprocess.Popen[Any] | None = None
     script_process: subprocess.Popen[str] | None = None
@@ -2394,7 +2396,7 @@ def _run_single_round(
                 )
 
             def start_presentmon(*, emit_qpc_time: bool = False) -> None:
-                nonlocal presentmon_process
+                nonlocal presentmon_process, presentmon_timed_stop_monotonic
                 presentmon_process = subprocess.Popen(
                     _presentmon_command(
                         config,
@@ -2410,6 +2412,7 @@ def _run_single_round(
                         subprocess, "CREATE_NO_WINDOW", 0
                     ),
                 )
+                presentmon_timed_stop_monotonic = time.monotonic() + presentmon_timeout
 
             if workload.workload_id == "S1":
                 assert d2_settings is not None
@@ -2446,7 +2449,7 @@ def _run_single_round(
                 )
                 sampler = ProcessTreeSampler(target_process.pid)
                 sampler.prime()
-                last_sample_at = capture_start
+                last_sample_at = time.monotonic()
                 while s1_capture_session.check_detection() is None:
                     now = time.monotonic()
                     if target_process.poll() is not None:
@@ -2697,8 +2700,19 @@ def _run_single_round(
 
             _terminate_process_tree(target_process, TARGET_TERMINATE_GRACE_SECONDS)
 
+            # --terminate_on_proc_exit does not fire reliably, so the timed stop can be
+            # the only exit path once the target process is gone. Wait long enough for
+            # that deadline instead of the fixed grace window.
+            presentmon_wait_seconds = PRESENTMON_EXIT_GRACE_SECONDS
+            if presentmon_timed_stop_monotonic is not None:
+                presentmon_wait_seconds = max(
+                    presentmon_wait_seconds,
+                    presentmon_timed_stop_monotonic
+                    - time.monotonic()
+                    + PRESENTMON_TIMED_STOP_MARGIN_SECONDS,
+                )
             try:
-                presentmon_process.wait(timeout=PRESENTMON_EXIT_GRACE_SECONDS)
+                presentmon_process.wait(timeout=presentmon_wait_seconds)
             except subprocess.TimeoutExpired as exc:
                 raise PcBenchError(
                     "PresentMon did not exit after the target process ended"
@@ -3302,6 +3316,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    # CPython 3.10 can fault inside the cyclic GC after a cold-start capture
+    # (STATUS_ACCESS_VIOLATION in json.dumps); disabling auto-collection keeps
+    # the capture process alive without touching the measured game process.
+    if os.environ.get("IMB_PC_DISABLE_GC") == "1":
+        gc.disable()
     if raw_argv and raw_argv[0] == "--analysis-worker":
         return _analysis_worker_main(raw_argv[1:])
     args = parse_args(raw_argv)
