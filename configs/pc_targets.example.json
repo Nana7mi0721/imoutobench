@@ -4,6 +4,7 @@
   "presentmon_cli_path": "../tools/presentmon/PresentMon-2.6.1-x64.exe",
   "presentmon_version": "2.6.1",
   "vram_counter_path": null,
+  "target_fps": 60.0,
   "window": {
     "width": 1024,
     "height": 576,

@@ -27,6 +27,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from scripts.pc.presentmon_parser import (  # noqa: E402
+    DEFAULT_TARGET_FPS,
     PresentMonAnalysis,
     PresentMonParseError,
     analyze_presentmon_csv,
@@ -124,6 +125,7 @@ class PcBenchConfig:
     digest: str
     presentmon_cli_path: Path
     presentmon_version_pin: str | None
+    target_fps: float | None
     window_width: int
     window_height: int
     window_mode: str
@@ -192,18 +194,16 @@ def _positive_number(
 
 
 def resolve_target_fps(
-    requested: float | None, device: Mapping[str, Any]
+    requested: float | None, configured: float | None = None
 ) -> float:
     if requested is not None:
         candidate: Any = requested
         source = "--target-fps"
+    elif configured is not None:
+        candidate = configured
+        source = "config.target_fps"
     else:
-        candidate = device.get("refresh_rate_hz")
-        if candidate is None:
-            raise PcBenchError(
-                "device.refresh_rate_hz is unavailable; pass --target-fps explicitly"
-            )
-        source = "device.refresh_rate_hz"
+        return DEFAULT_TARGET_FPS
     if (
         isinstance(candidate, bool)
         or not isinstance(candidate, (int, float))
@@ -403,6 +403,11 @@ def load_pc_config(path: str | Path) -> PcBenchConfig:
     presentmon_version_pin = _optional_string(
         config, "presentmon_version", "root"
     )
+    target_fps = (
+        _positive_number(config["target_fps"], "root.target_fps")
+        if "target_fps" in config
+        else None
+    )
     vram_counter_path = _optional_string(config, "vram_counter_path", "root")
     window = config.get("window")
     if not isinstance(window, dict):
@@ -438,6 +443,7 @@ def load_pc_config(path: str | Path) -> PcBenchConfig:
         digest=hashlib.sha256(raw_bytes).hexdigest(),
         presentmon_cli_path=presentmon_cli_path,
         presentmon_version_pin=presentmon_version_pin,
+        target_fps=target_fps,
         window_width=width,
         window_height=height,
         window_mode=mode,
@@ -2163,8 +2169,8 @@ def build_argument_parser() -> argparse.ArgumentParser:
         type=_parse_positive_finite_float_arg,
         default=None,
         help=(
-            "Target FPS for the 1.5x frame-budget jank metric; when omitted, "
-            "the detected desktop refresh rate is used."
+            "Target FPS for the 1.5x frame-budget jank metric; overrides the "
+            "optional root config target_fps, defaulting to 60."
         ),
     )
     return parser
@@ -2224,6 +2230,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         rounds = resolve_round_count(
             workload.workload_id, args.rounds, scenario_rounds
         )
+        target_fps = resolve_target_fps(
+            args.target_fps,
+            getattr(config, "target_fps", None),
+        )
         prepare_override = (
             Path(args.prepare_script).resolve()
             if args.prepare_script
@@ -2263,7 +2273,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             for engine_id in engine_ids
         }
         device = collect_pc_metadata(presentmon_version)
-        target_fps = resolve_target_fps(args.target_fps, device)
         contexts = {
             engine_id: RuntimeContext(
                 presentmon_version=presentmon_version,

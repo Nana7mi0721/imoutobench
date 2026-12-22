@@ -291,14 +291,95 @@ def test_presentmon_supports_v2_metrics_and_displayed_time_drops(
     assert analysis.metrics["avg_fps"] == pytest.approx(60.0, rel=1e-5)
 
 
-def test_resolve_target_fps_uses_override_or_device_refresh() -> None:
-    assert resolve_target_fps(120.0, {"refresh_rate_hz": 60}) == 120.0
-    assert resolve_target_fps(None, {"refresh_rate_hz": 90}) == 90.0
+def test_resolve_target_fps_uses_cli_config_or_default() -> None:
+    assert resolve_target_fps(120.0, 90.0) == 120.0
+    assert resolve_target_fps(None, 90.0) == 90.0
+    assert resolve_target_fps(None) == DEFAULT_TARGET_FPS
+    assert resolve_target_fps(None, None) == DEFAULT_TARGET_FPS
 
-    with pytest.raises(PcBenchError, match="refresh_rate_hz"):
-        resolve_target_fps(None, {})
-    with pytest.raises(PcBenchError, match="target_fps"):
-        resolve_target_fps(0.0, {"refresh_rate_hz": 60})
+    for invalid in (0.0, -60.0, "90", True, float("nan"), float("inf")):
+        with pytest.raises(PcBenchError, match="target_fps"):
+            resolve_target_fps(invalid, 90.0)
+        with pytest.raises(PcBenchError, match="target_fps"):
+            resolve_target_fps(None, invalid)
+
+
+def test_pc_main_default_target_fps_ignores_240hz_display_refresh(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as runner
+
+    target = SimpleNamespace(
+        engine_id="game60",
+        executable_path=tmp_path / "Game.exe",
+        package_path=None,
+        install_dir=tmp_path,
+        save_excludes=(),
+    )
+    config = SimpleNamespace(
+        targets={"game60": target},
+        workloads={"S1": SimpleNamespace(workload_id="S1")},
+        presentmon_cli_path=tmp_path / "PresentMon.exe",
+        presentmon_version_pin=None,
+    )
+    observed: dict[str, object] = {}
+
+    def fake_run_single_round(**kwargs: object):
+        csv_path = tmp_path / "steady_60_fps.csv"
+        _write_presentmon_intervals(csv_path, [16.6666666667] * 30)
+        analysis = analyze_presentmon_csv(
+            csv_path,
+            trim_seconds=0.0,
+            target_fps=float(kwargs["target_fps"]),
+        )
+        observed.update(analysis.metrics)
+        return tmp_path / "run", {"frame_pacing": analysis.metrics}
+
+    monkeypatch.setattr(runner, "load_pc_config", lambda _: config)
+    monkeypatch.setattr(
+        runner,
+        "_ensure_scripts_for_workload",
+        lambda *args, **kwargs: (None, None),
+    )
+    monkeypatch.setattr(
+        runner, "check_runtime_preconditions", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        runner, "detect_presentmon_version", lambda *args: "2.6.1"
+    )
+    monkeypatch.setattr(
+        runner,
+        "probe_storage",
+        lambda **kwargs: SimpleNamespace(summary_fields=lambda: {}),
+    )
+    monkeypatch.setattr(
+        runner,
+        "collect_pc_metadata",
+        lambda *args: {"model": "test", "refresh_rate_hz": 240.0},
+    )
+    monkeypatch.setattr(runner, "_run_single_round", fake_run_single_round)
+
+    assert (
+        runner.main(
+            [
+                "--engine",
+                "game60",
+                "--workload",
+                "S1",
+                "--rounds",
+                "1",
+                "--output-root",
+                str(tmp_path / "raw_data"),
+            ]
+        )
+        == 0
+    )
+    assert observed["target_fps"] == pytest.approx(60.0)
+    assert observed["frame_budget_ms"] == pytest.approx(1000.0 / 60.0)
+    assert observed["jank_gt_1_5x_budget_pct"] == pytest.approx(0.0)
 
 
 def test_presentmon_rejects_missing_interval_columns(tmp_path: Path) -> None:
@@ -489,6 +570,7 @@ def test_example_pc_config_and_argument_parser() -> None:
     assert config.window_width == 1024
     assert config.window_height == 576
     assert config.presentmon_version_pin == "2.6.1"
+    assert config.target_fps == pytest.approx(60.0)
     assert config.workloads["S1"].capture_seconds == pytest.approx(36.0)
     assert config.workloads["S2"].prepare_script.is_file()
     assert config.workloads["S3a"].workload_script.is_file()
@@ -576,6 +658,30 @@ def _write_pc_config(tmp_path: Path, config: dict) -> Path:
     path = tmp_path / "pc_targets.json"
     path.write_text(json.dumps(config), encoding="utf-8")
     return path
+
+
+def test_pc_config_parses_optional_target_fps(tmp_path: Path) -> None:
+    config = _example_pc_config()
+    config["target_fps"] = 90.0
+    loaded = load_pc_config(_write_pc_config(tmp_path, config))
+    assert loaded.target_fps == pytest.approx(90.0)
+
+    del config["target_fps"]
+    loaded_default = load_pc_config(_write_pc_config(tmp_path, config))
+    assert loaded_default.target_fps is None
+
+
+@pytest.mark.parametrize(
+    "bad_target_fps",
+    [0, -60, "60", True, None, float("nan"), float("inf")],
+)
+def test_pc_config_rejects_invalid_target_fps(
+    tmp_path: Path, bad_target_fps: object
+) -> None:
+    config = _example_pc_config()
+    config["target_fps"] = bad_target_fps
+    with pytest.raises(PcBenchError, match=r"root\.target_fps"):
+        load_pc_config(_write_pc_config(tmp_path, config))
 
 
 def test_pc_config_parses_target_env_overrides(tmp_path: Path) -> None:
@@ -949,7 +1055,7 @@ def test_pc_main_interleaved_schedule_and_legacy_path(
     monkeypatch.setattr(
         runner,
         "collect_pc_metadata",
-        lambda *args: {"model": "test", "refresh_rate_hz": 60},
+        lambda *args: {"model": "test"},
     )
     monkeypatch.setattr(
         runner.time, "sleep", lambda seconds: sleeps.append(seconds)
@@ -1020,6 +1126,14 @@ def test_pc_main_interleaved_schedule_and_legacy_path(
     assert all(call["execution_order"] is None for call in calls)
     assert all(call["target_fps"] == 120.0 for call in calls)
     assert sleeps == []
+
+    config.target_fps = 90.0
+    calls.clear()
+    assert (
+        runner.main(common + ["--engine", "A", "--rounds", "1"]) == 0
+    )
+    assert all(call["target_fps"] == 90.0 for call in calls)
+    config.target_fps = None
 
     assert (
         runner.main(
