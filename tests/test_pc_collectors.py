@@ -17,6 +17,7 @@ from scripts.pc.detect_tti import (
     detect_stable_reference,
 )
 from scripts.pc.presentmon_parser import (
+    DEFAULT_TARGET_FPS,
     PresentMonParseError,
     analyze_presentmon_csv,
 )
@@ -39,6 +40,7 @@ from scripts.pc.run_pc_bench import (
     parse_args,
     parse_scenario_rounds,
     parse_typeperf_vram_csv,
+    resolve_target_fps,
     resolve_round_count,
     target_environment,
 )
@@ -124,6 +126,133 @@ def test_presentmon_v2_6_sample_trim_and_percentiles() -> None:
     assert metrics["max_frame_ms"] == pytest.approx(50.0)
     assert metrics["jank_gt_16_67ms_pct"] == pytest.approx(2.0)
     assert metrics["jank_gt_33_33ms_pct"] == pytest.approx(2.0)
+    assert metrics["jank_gt_1_5x_budget_pct"] == pytest.approx(2.0)
+    assert metrics["target_fps"] == pytest.approx(DEFAULT_TARGET_FPS)
+    assert metrics["frame_budget_ms"] == pytest.approx(1000.0 / 60.0)
+    assert metrics["jank_gt_1_5x_budget_threshold_ms"] == pytest.approx(
+        1.5 * 1000.0 / 60.0
+    )
+
+
+def _write_presentmon_intervals(
+    path: Path, intervals_ms: list[float]
+) -> None:
+    elapsed_ms = 0.0
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["TimeInSeconds", "msBetweenPresents"])
+        for interval_ms in intervals_ms:
+            writer.writerow([elapsed_ms / 1000.0, interval_ms])
+            elapsed_ms += interval_ms
+
+
+def test_presentmon_legacy_jank_still_flags_steady_60_fps_cadence(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "steady_60_fps.csv"
+    _write_presentmon_intervals(path, [16.60, 16.733333] * 30)
+
+    metrics = analyze_presentmon_csv(
+        path, trim_seconds=0.0, target_fps=60.0
+    ).metrics
+
+    assert metrics["avg_fps"] == pytest.approx(60.0, abs=1e-4)
+    assert metrics["jank_gt_16_67ms_pct"] == pytest.approx(50.0)
+    assert metrics["jank_gt_33_33ms_pct"] == pytest.approx(0.0)
+    assert metrics["jank_gt_1_5x_budget_pct"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    ("target_fps", "cadence_ms"),
+    [
+        (60.0, [16.60, 16.70, 16.67, 17.05]),
+        (90.0, [11.05, 11.15, 11.11, 11.40]),
+        (120.0, [8.28, 8.38, 8.33, 8.55]),
+    ],
+)
+def test_presentmon_target_normalized_jank_ignores_micro_jitter(
+    tmp_path: Path,
+    target_fps: float,
+    cadence_ms: list[float],
+) -> None:
+    path = tmp_path / f"steady_{target_fps:g}.csv"
+    _write_presentmon_intervals(path, cadence_ms * 10)
+
+    analysis = analyze_presentmon_csv(
+        path, trim_seconds=0.0, target_fps=target_fps
+    )
+    metrics = analysis.metrics
+    frame_budget_ms = 1000.0 / target_fps
+
+    assert metrics["jank_gt_1_5x_budget_pct"] == pytest.approx(0.0)
+    assert metrics["target_fps"] == pytest.approx(target_fps)
+    assert metrics["frame_budget_ms"] == pytest.approx(frame_budget_ms)
+    assert metrics["jank_gt_1_5x_budget_threshold_ms"] == pytest.approx(
+        1.5 * frame_budget_ms
+    )
+
+
+@pytest.mark.parametrize("target_fps", [60.0, 90.0, 120.0])
+def test_presentmon_target_normalized_jank_counts_true_overruns(
+    tmp_path: Path, target_fps: float
+) -> None:
+    path = tmp_path / f"overruns_{target_fps:g}.csv"
+    frame_budget_ms = 1000.0 / target_fps
+    normal = [
+        frame_budget_ms - 0.05,
+        frame_budget_ms + 0.03,
+    ] * 20
+    intervals = normal + [
+        1.5 * frame_budget_ms,
+        1.51 * frame_budget_ms,
+        2.0 * frame_budget_ms,
+    ]
+    _write_presentmon_intervals(path, intervals)
+
+    metrics = analyze_presentmon_csv(
+        path, trim_seconds=0.0, target_fps=target_fps
+    ).metrics
+
+    assert metrics["jank_gt_1_5x_budget_pct"] == pytest.approx(
+        100.0 * 2.0 / len(intervals)
+    )
+
+
+@pytest.mark.parametrize("target_fps", [0.0, -60.0, float("nan"), float("inf")])
+def test_presentmon_rejects_invalid_target_fps(target_fps: float) -> None:
+    with pytest.raises(PresentMonParseError, match="target_fps"):
+        analyze_presentmon_csv(
+            PRESENTMON_SAMPLE,
+            trim_seconds=3.0,
+            target_fps=target_fps,
+        )
+
+
+def test_presentmon_cli_accepts_target_fps(tmp_path: Path) -> None:
+    import scripts.pc.presentmon_parser as parser_module
+
+    output_path = tmp_path / "metrics.json"
+    assert (
+        parser_module.main(
+            [
+                "--input",
+                str(PRESENTMON_SAMPLE),
+                "--trim-seconds",
+                "3",
+                "--target-fps",
+                "90",
+                "--output",
+                str(output_path),
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
+    assert payload["target_fps"] == pytest.approx(90.0)
+    assert payload["frame_budget_ms"] == pytest.approx(1000.0 / 90.0)
+    assert payload["jank_gt_1_5x_budget_threshold_ms"] == pytest.approx(
+        1.5 * 1000.0 / 90.0
+    )
 
 
 def test_presentmon_supports_mixed_case_and_display_fallback(
@@ -160,6 +289,16 @@ def test_presentmon_supports_v2_metrics_and_displayed_time_drops(
     assert analysis.dropped_rows_removed == 1
     assert analysis.metrics["sample_frames"] == 4
     assert analysis.metrics["avg_fps"] == pytest.approx(60.0, rel=1e-5)
+
+
+def test_resolve_target_fps_uses_override_or_device_refresh() -> None:
+    assert resolve_target_fps(120.0, {"refresh_rate_hz": 60}) == 120.0
+    assert resolve_target_fps(None, {"refresh_rate_hz": 90}) == 90.0
+
+    with pytest.raises(PcBenchError, match="refresh_rate_hz"):
+        resolve_target_fps(None, {})
+    with pytest.raises(PcBenchError, match="target_fps"):
+        resolve_target_fps(0.0, {"refresh_rate_hz": 60})
 
 
 def test_presentmon_rejects_missing_interval_columns(tmp_path: Path) -> None:
@@ -648,12 +787,15 @@ def test_pc_engine_interleave_and_scenario_round_parsing() -> None:
             "4",
             "--scenario-rounds",
             "S1=5,S2=5,S3a=3,S3b=3",
+            "--target-fps",
+            "120",
         ]
     )
     assert args.engine is None
     assert args.engines == ("A", "B")
     assert args.interleave is True
     assert args.cooldown_sec == pytest.approx(5.0)
+    assert args.target_fps == pytest.approx(120.0)
     assert args.scenario_rounds == {
         "S1": 5,
         "S2": 5,
@@ -696,6 +838,7 @@ def test_pc_engine_interleave_and_scenario_round_parsing() -> None:
     assert legacy.interleave is False
     assert legacy.scenario_rounds is None
     assert legacy.cooldown_sec == pytest.approx(5.0)
+    assert legacy.target_fps is None
 
 
 def test_pc_engine_and_scenario_round_arguments_are_strict() -> None:
@@ -745,6 +888,18 @@ def test_pc_engine_and_scenario_round_arguments_are_strict() -> None:
                     bad_scenarios,
                 ]
             )
+    for bad_target_fps in ("0", "-1", "nan", "inf", "abc"):
+        with pytest.raises(SystemExit):
+            parse_args(
+                [
+                    "--engine",
+                    "A",
+                    "--workload",
+                    "S1",
+                    "--target-fps",
+                    bad_target_fps,
+                ]
+            )
 
 
 def test_pc_main_interleaved_schedule_and_legacy_path(
@@ -792,7 +947,9 @@ def test_pc_main_interleaved_schedule_and_legacy_path(
         lambda **kwargs: SimpleNamespace(summary_fields=lambda: {}),
     )
     monkeypatch.setattr(
-        runner, "collect_pc_metadata", lambda *args: {"model": "test"}
+        runner,
+        "collect_pc_metadata",
+        lambda *args: {"model": "test", "refresh_rate_hz": 60},
     )
     monkeypatch.setattr(
         runner.time, "sleep", lambda seconds: sleeps.append(seconds)
@@ -838,13 +995,22 @@ def test_pc_main_interleaved_schedule_and_legacy_path(
     assert all(
         call["execution_order"] == "interleaved_abba" for call in calls
     )
+    assert all(call["target_fps"] == 60.0 for call in calls)
     assert sleeps == [0.25, 0.25, 0.25]
 
     calls.clear()
     sleeps.clear()
     assert (
         runner.main(
-            common + ["--engine", "A", "--rounds", "2"]
+            common
+            + [
+                "--engine",
+                "A",
+                "--rounds",
+                "2",
+                "--target-fps",
+                "120",
+            ]
         )
         == 0
     )
@@ -852,6 +1018,7 @@ def test_pc_main_interleaved_schedule_and_legacy_path(
         (call["round_index"], call["target"].engine_id) for call in calls
     ] == [(1, "A"), (2, "A")]
     assert all(call["execution_order"] is None for call in calls)
+    assert all(call["target_fps"] == 120.0 for call in calls)
     assert sleeps == []
 
     assert (

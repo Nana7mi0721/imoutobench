@@ -191,6 +191,32 @@ def _positive_number(
     return float(value)
 
 
+def resolve_target_fps(
+    requested: float | None, device: Mapping[str, Any]
+) -> float:
+    if requested is not None:
+        candidate: Any = requested
+        source = "--target-fps"
+    else:
+        candidate = device.get("refresh_rate_hz")
+        if candidate is None:
+            raise PcBenchError(
+                "device.refresh_rate_hz is unavailable; pass --target-fps explicitly"
+            )
+        source = "device.refresh_rate_hz"
+    if (
+        isinstance(candidate, bool)
+        or not isinstance(candidate, (int, float))
+        or not math.isfinite(float(candidate))
+        or float(candidate) <= 0.0
+    ):
+        raise PcBenchError(
+            f"{source} must provide a finite target_fps > 0 "
+            "for target-normalized jank"
+        )
+    return float(candidate)
+
+
 def _positive_integer(value: Any, context: str) -> int:
     if (
         not isinstance(value, int)
@@ -1425,6 +1451,7 @@ def _run_single_round(
     prepare_override: Path | None,
     workload_override: Path | None,
     context: RuntimeContext,
+    target_fps: float,
     execution_order: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     _ensure_no_running_presentmon_sessions()
@@ -1731,6 +1758,7 @@ def _run_single_round(
             presentmon_analysis = analyze_presentmon_csv(
                 presentmon_csv,
                 trim_seconds=PRESENTMON_TRIM_PADDING_SECONDS,
+                target_fps=target_fps,
             )
             effective_samples = [
                 sample
@@ -1815,6 +1843,13 @@ def _run_single_round(
                     "presentmon_rows_trimmed": presentmon_analysis.trimmed_rows,
                     "presentmon_dropped_rows_removed": (
                         presentmon_analysis.dropped_rows_removed
+                    ),
+                    "presentmon_target_fps": presentmon_analysis.target_fps,
+                    "presentmon_frame_budget_ms": (
+                        presentmon_analysis.frame_budget_ms
+                    ),
+                    "presentmon_jank_gt_1_5x_budget_threshold_ms": (
+                        presentmon_analysis.jank_gt_1_5x_budget_threshold_ms
                     ),
                     "storage_files_counted": context.storage.files_counted,
                     "storage_skipped_symlinks": context.storage.skipped_symlinks,
@@ -2031,6 +2066,20 @@ def _parse_scenario_rounds_arg(value: str) -> dict[str, int]:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
+def _parse_positive_finite_float_arg(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number > 0: {value!r}"
+        ) from exc
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number > 0: {value!r}"
+        )
+    return parsed
+
+
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run black-box PC benchmarks with PresentMon and psutil."
@@ -2108,6 +2157,15 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--workload-script",
         help="Override the configured fixed interaction loop hook.",
+    )
+    parser.add_argument(
+        "--target-fps",
+        type=_parse_positive_finite_float_arg,
+        default=None,
+        help=(
+            "Target FPS for the 1.5x frame-budget jank metric; when omitted, "
+            "the detected desktop refresh rate is used."
+        ),
     )
     return parser
 
@@ -2205,6 +2263,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             for engine_id in engine_ids
         }
         device = collect_pc_metadata(presentmon_version)
+        target_fps = resolve_target_fps(args.target_fps, device)
         contexts = {
             engine_id: RuntimeContext(
                 presentmon_version=presentmon_version,
@@ -2237,6 +2296,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 prepare_override=prepare_script,
                 workload_override=workload_script,
                 context=contexts[engine_id],
+                target_fps=target_fps,
                 execution_order=execution_order,
             )
             frame = summary["frame_pacing"]

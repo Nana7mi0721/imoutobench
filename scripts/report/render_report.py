@@ -802,8 +802,8 @@ def _build_raw_section(
         "",
         "### 4.1 帧率与资源",
         "",
-        "| 平台组 | 引擎 | 剧本 | 轮数 | Avg FPS | 1% Low FPS | P95 (ms) | P99 (ms) | Max (ms) | RAM/PSS 中位 (MB) | RAM/PSS 峰值 (MB) | CPU (%) |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| 平台组 | 引擎 | 剧本 | 轮数 | 目标 FPS | Avg FPS | 1% Low FPS | P95 (ms) | P99 (ms) | Max (ms) | >1.5×预算 Jank (%) | RAM/PSS 中位 (MB) | RAM/PSS 峰值 (MB) | CPU (%) |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for aggregate in rows:
         lines.append(
@@ -815,11 +815,18 @@ def _build_raw_section(
                     aggregate["engine_id"],
                     aggregate["workload_id"],
                     aggregate["round_count"],
+                    _raw_metric_cell(
+                        aggregate, "frame_pacing.target_fps", 0
+                    ),
                     _raw_metric_cell(aggregate, "frame_pacing.avg_fps"),
                     _raw_metric_cell(aggregate, "frame_pacing.low_1pct_fps"),
                     _raw_metric_cell(aggregate, "frame_pacing.p95_frame_ms"),
                     _raw_metric_cell(aggregate, "frame_pacing.p99_frame_ms"),
                     _raw_metric_cell(aggregate, "frame_pacing.max_frame_ms"),
+                    _raw_metric_cell(
+                        aggregate,
+                        "frame_pacing.jank_gt_1_5x_budget_pct",
+                    ),
                     _raw_metric_cell(
                         aggregate, "resources.ram_or_pss_median_mb", 1
                     ),
@@ -832,7 +839,18 @@ def _build_raw_section(
             + " |"
         )
 
-    lines.append("")
+    lines.extend(
+        [
+            "",
+            (
+                "注：`>1.5×预算 Jank (%)` 按 "
+                "`frame_time > 1.5 × (1000 / target_fps)` 计算；"
+                "`frame_pacing.jank_gt_16_67ms_pct` 为 legacy 固定阈值指标"
+                "（`> 16.67 ms`），不可跨 60/90/120 FPS 档位直接比较。"
+            ),
+            "",
+        ]
+    )
     lines.extend(_build_runtime_memory_section(aggregates, baseline_engines))
     lines.extend(
         [
@@ -1179,6 +1197,15 @@ def _build_disclosure_section(
             "相对缺口计分；P99 先扣除 `min(1000/avg_fps, 1000/target_fps)` "
             "帧时地板，再对超调量计分；其余越低越优指标使用带 `delta` 的"
             "阻尼幂律。子项与综合分分别使用等权和加权几何平均。"
+        ),
+        (
+            "- Jank 口径：`frame_pacing.jank_gt_16_67ms_pct` 为 legacy "
+            "固定阈值指标（`> 16.67 ms`），不可跨 60/90/120 FPS 档位直接"
+            "比较；`frame_pacing.jank_gt_1_5x_budget_pct` 按 "
+            "`> 1.5 × (1000 / target_fps)` 判定，并随记录披露 "
+            "`frame_pacing.target_fps`、`frame_pacing.frame_budget_ms` 与 "
+            "`frame_pacing.jank_gt_1_5x_budget_threshold_ms`。"
+            "历史或 Android 批次缺少新字段时以 `—` 展示。"
         ),
         f"- 报告脚本集 SHA-256：`{_suite_script_digest()}`。",
         (

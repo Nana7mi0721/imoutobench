@@ -104,7 +104,7 @@ ImoutoBench/
 | --- | --- | --- | --- | --- |
 | **D1** | 静态体积与资产效率 | 安装包体积 (MB)、落盘总占用 (MB) | 越小越好 | 可选（参考项 / 独立分项） |
 | **D2** | 启动与场景响应延迟 | 冷启动 TTI (ms)、读档耗时 (ms)、夜间 UI 展开耗时 (ms) | 越小越好 | 是（加载响应分） |
-| **D3** | 帧率稳定性与微卡顿 | 1% Low FPS、P99 Frame Time (ms)、Max Frame Time (ms)、掉帧率 (%) | FPS 越大越好 / 帧时越小越好 | 是（帧稳流畅分） |
+| **D3** | 帧率稳定性与微卡顿 | 1% Low FPS、P99 Frame Time (ms)、Max Frame Time (ms)、目标帧预算 jank 率 (%) | FPS 越大越好 / 帧时越小越好 | 是（帧稳流畅分） |
 | **D4** | 系统资源占用 | 稳态/峰值 RAM 或 PSS (MB)、平均 CPU 占用 (%)、VRAM (MB) | 越小越好 | 是（资源效率分） |
 | **D5** | 移动端续航与温控 | 5 分钟平均功耗 (mW)、电池温升 ΔT (°C)、后段 1% Low 保持率 (%) | 功耗温升越小越好 | 是（仅 Android 组） |
 | **D6** | 引擎内部逻辑吞吐 | Headless 纯逻辑 ms/帧、等效逻辑 FPS、quad 构建耗时 (ms) | 越小越好 | 否（重构版附表） |
@@ -135,7 +135,8 @@ ImoutoBench/
 
 - **PC 组采集**：使用 **Intel PresentMon CLI**（官方 GitHub Releases 独立单文件 `PresentMon-*-x64.exe`）按进程名抓取底层 SwapChain Present 事件（兼容原版 WOLF 的 D3D9 与 Godot 的 GLES3/DXGI），导出原始逐帧 CSV。
   - 核心字段：统一以 **`msBetweenPresents`** 与 **`msBetweenDisplayChange`** 为主口径（OpenGL 应用在 PresentMon 中不完整支持 `CPUFramePacingStall` 等细分子项，不纳入对比）。
-  - 计算口径：剔除采样窗口首尾各 3 秒后，基于有效帧序列计算 `Avg FPS`、`1% Low FPS`（取最慢 1% 帧耗时的均值倒数）、`P99 Frame Time (ms)`、`Max Frame Time (ms)` 以及 `> 16.67 ms`、`> 33.33 ms` 帧占比。
+  - 计算口径：剔除采样窗口首尾各 3 秒后，基于有效帧序列计算 `Avg FPS`、`1% Low FPS`（取最慢 1% 帧耗时的均值倒数）、`P95/P99 Frame Time (ms)` 与 `Max Frame Time (ms)`。
+  - Jank 口径：`jank_gt_16_67ms_pct` 与 `jank_gt_33_33ms_pct` 为 v1.1 历史兼容的 legacy 固定阈值指标（分别按 `> 16.67 ms`、`> 33.33 ms` 统计），必须保留；其中 `jank_gt_16_67ms_pct` 不可跨 60/90/120 FPS 档位直接比较。跨档位比较统一使用 `jank_gt_1_5x_budget_pct`：以目标帧预算 `frame_budget_ms = 1000 / target_fps` 为基准，严格统计 `frame_time > 1.5 × frame_budget_ms` 的帧占比，并记录 `target_fps`、`frame_budget_ms` 与 `jank_gt_1_5x_budget_threshold_ms`。`run_pc_bench.py` 默认使用设备刷新率推断 `target_fps`，也可用 `--target-fps` 显式覆盖。
 - **Android 组采集**：
   - **首选**：**Perfetto** 抓取 `gfx`、`view`、`sched`、`freq`、`webview` trace，直接从 SurfaceFlinger `ActualTimeline` 提取每帧真实呈递间隔。
   - **轻量替代**：先通过 `adb shell dumpsys SurfaceFlinger --list` 定位游戏渲染主图层（注意 HBOX MV 需确认其 WebView/SurfaceView 实际渲染图层名称），再用 `adb shell dumpsys SurfaceFlinger --latency "<layer>"` 周期性拉取 128 帧环形缓冲区的 `desiredPresentTime` / `actualPresentTime`（纳秒时间戳）拼接去重。
@@ -290,7 +291,11 @@ Android `collection` 段必须保留采集环境与实际通道证据，至少�
     "p99_frame_ms": 17.4,
     "max_frame_ms": 21.3,
     "jank_gt_16_67ms_pct": 0.8,
-    "jank_gt_33_33ms_pct": 0.0
+    "jank_gt_33_33ms_pct": 0.0,
+    "jank_gt_1_5x_budget_pct": 0.0,
+    "target_fps": 60.0,
+    "frame_budget_ms": 16.666666666666668,
+    "jank_gt_1_5x_budget_threshold_ms": 25.0
   },
   "resources": {
     "ram_or_pss_median_mb": 142.5,
@@ -310,6 +315,8 @@ Android `collection` 段必须保留采集环境与实际通道证据，至少�
   }
 }
 ```
+
+`frame_pacing` 中的 `jank_gt_1_5x_budget_pct`、`target_fps`、`frame_budget_ms` 与 `jank_gt_1_5x_budget_threshold_ms` 为 v1.1 可选扩展字段，统一校验器对历史批次与 Android 批次允许缺省；存在时必须满足数值范围校验。`jank_gt_16_67ms_pct` 与 `jank_gt_33_33ms_pct` 为 legacy 固定阈值指标，其中 `jank_gt_16_67ms_pct` 不可跨 60/90/120 FPS 档位直接比较。
 
 ## 7. 跑分归一化与综合评分算法
 
@@ -406,4 +413,4 @@ $$\text{ImoutoBench Score} = \exp\left(\frac{\sum_k w_k \ln(\text{SubScore}_k)}{
 1. **完整软硬件环境表**（含 OS、驱动/WebView 版本、屏幕亮度与刷新率）。
 2. **原始实测中位数与波动范围**（3 轮的中位数 + 最小/最大值，禁止只放归一化总分）。
 3. **测试脚本与配置版本号**（对应的 Git commit hash 或 `scoring_weights.json` 摘要）。
-4. **已知偏差声明**（含 S3b 存档入口差异说明、以及任何音画或温控降频异常记录）。
+4. **已知偏差声明**（含 S3b 存档入口差异说明、任何音画或温控降频异常记录，以及 jank 口径声明：`jank_gt_16_67ms_pct` 为 legacy 固定阈值指标，不可跨 60/90/120 FPS 档位直接比较；跨档位须同时披露 `jank_gt_1_5x_budget_pct` 与 `target_fps`）。
