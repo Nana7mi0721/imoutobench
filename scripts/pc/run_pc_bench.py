@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import csv
 import ctypes
@@ -73,6 +74,11 @@ TARGET_TERMINATE_GRACE_SECONDS = 5.0
 PRESENTMON_EXIT_GRACE_SECONDS = 30.0
 TYPEPERF_EXIT_GRACE_SECONDS = 5.0
 ETW_SESSION_PREFIX = "ImoutoBench_"
+DEFAULT_PRESENTMON_LOST_ETW_EVENTS_LIMIT = 0
+PRESENTMON_LOST_ETW_PATTERN = re.compile(
+    r"\bwarning:\s*(\d+)\s+ETW\s+events?\s+(?:were|was)\s+lost\.?",
+    re.IGNORECASE,
+)
 
 
 class PcBenchError(RuntimeError):
@@ -124,6 +130,7 @@ class PcBenchConfig:
     digest: str
     presentmon_cli_path: Path
     presentmon_version_pin: str | None
+    presentmon_lost_etw_events_limit: int
     window_width: int
     window_height: int
     window_mode: str
@@ -198,6 +205,16 @@ def _positive_integer(value: Any, context: str) -> int:
         or value <= 0
     ):
         raise PcBenchError(f"{context} must be an integer > 0")
+    return value
+
+
+def _nonnegative_integer(value: Any, context: str) -> int:
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or value < 0
+    ):
+        raise PcBenchError(f"{context} must be an integer >= 0")
     return value
 
 
@@ -377,6 +394,13 @@ def load_pc_config(path: str | Path) -> PcBenchConfig:
     presentmon_version_pin = _optional_string(
         config, "presentmon_version", "root"
     )
+    presentmon_lost_etw_events_limit = _nonnegative_integer(
+        config.get(
+            "presentmon_lost_etw_events_limit",
+            DEFAULT_PRESENTMON_LOST_ETW_EVENTS_LIMIT,
+        ),
+        "root.presentmon_lost_etw_events_limit",
+    )
     vram_counter_path = _optional_string(config, "vram_counter_path", "root")
     window = config.get("window")
     if not isinstance(window, dict):
@@ -412,6 +436,7 @@ def load_pc_config(path: str | Path) -> PcBenchConfig:
         digest=hashlib.sha256(raw_bytes).hexdigest(),
         presentmon_cli_path=presentmon_cli_path,
         presentmon_version_pin=presentmon_version_pin,
+        presentmon_lost_etw_events_limit=presentmon_lost_etw_events_limit,
         window_width=width,
         window_height=height,
         window_mode=mode,
@@ -942,12 +967,64 @@ def _stop_helper_process(
         ) from exc
 
 
+def _decode_text_bytes(raw: bytes) -> str:
+    if raw.startswith(codecs.BOM_UTF16_LE):
+        return raw[len(codecs.BOM_UTF16_LE) :].decode(
+            "utf-16-le", errors="replace"
+        )
+    if raw.startswith(codecs.BOM_UTF16_BE):
+        return raw[len(codecs.BOM_UTF16_BE) :].decode(
+            "utf-16-be", errors="replace"
+        )
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw[len(codecs.BOM_UTF8) :].decode(
+            "utf-8", errors="replace"
+        )
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_text_file(path: Path) -> str:
+    return _decode_text_bytes(path.read_bytes())
+
+
 def _read_text_tail(path: Path, limit: int = 3000) -> str:
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = _read_text_file(path)
     except OSError:
         return ""
     return text[-limit:].strip()
+
+
+def count_presentmon_lost_etw_events(text: str) -> int:
+    return sum(
+        int(match.group(1))
+        for match in PRESENTMON_LOST_ETW_PATTERN.finditer(text)
+    )
+
+
+def parse_presentmon_lost_etw_events(path: str | Path) -> int:
+    log_path = Path(path)
+    try:
+        text = _read_text_file(log_path)
+    except OSError as exc:
+        raise PcBenchError(
+            f"cannot read PresentMon log {log_path}: {exc}"
+        ) from exc
+    return count_presentmon_lost_etw_events(text)
+
+
+def _enforce_presentmon_lost_etw_limit(
+    presentmon_log: Path, max_lost_events: int
+) -> int:
+    lost_events = parse_presentmon_lost_etw_events(presentmon_log)
+    if lost_events > max_lost_events:
+        raise PcBenchError(
+            f"PresentMon reported {lost_events} lost ETW event(s) "
+            f"(presentmon_lost_etw_events={lost_events}), exceeding the "
+            f"configured limit {max_lost_events}; capture rejected and "
+            f"preserved at {presentmon_log.parent}"
+        )
+    return lost_events
 
 
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
@@ -1713,6 +1790,10 @@ def _run_single_round(
                     f"PresentMon exited with code {presentmon_process.returncode}: "
                     f"{detail}"
                 )
+            presentmon_lost_etw_events = _enforce_presentmon_lost_etw_limit(
+                presentmon_log,
+                config.presentmon_lost_etw_events_limit,
+            )
 
             if vram_process is not None:
                 try:
@@ -1794,6 +1875,7 @@ def _run_single_round(
                 "save_entry": workload.save_entry,
                 "round_index": round_index,
                 "cache_state": cache_state,
+                "presentmon_lost_etw_events": presentmon_lost_etw_events,
                 "device": context.device,
                 "collection": {
                     "config_sha256": config.digest,

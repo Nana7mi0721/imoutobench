@@ -94,6 +94,20 @@ def _collect_nonempty_string(
         errors.append(f"{path}.{key}: expected non-empty string")
 
 
+def _validate_optional_nonnegative_integer(
+    data: Mapping[str, Any], key: str, path: str, errors: list[str]
+) -> None:
+    if key not in data:
+        return
+    value = data[key]
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or value < 0
+    ):
+        errors.append(f"{path}.{key}: expected integer >= 0")
+
+
 def _validate_timestamp(value: Any, path: str, errors: list[str]) -> None:
     if not isinstance(value, str) or not value.strip():
         errors.append(f"{path}: expected ISO-8601 UTC timestamp")
@@ -148,6 +162,10 @@ def collect_run_meta_errors(data: Any) -> list[str]:
         or round_index < 1
     ):
         errors.append("round_index: expected integer >= 1")
+
+    _validate_optional_nonnegative_integer(
+        data, "presentmon_lost_etw_events", "root", errors
+    )
 
     if data.get("cache_state") not in CACHE_STATES:
         allowed = ", ".join(sorted(CACHE_STATES))

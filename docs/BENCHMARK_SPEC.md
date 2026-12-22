@@ -238,6 +238,8 @@ S3c 是预留给后续版本的**非计分观测场景**，不进入 `configs/sc
 }
 ```
 
+PC 组正式采集若 PresentMon 报告 ETW 丢事件，必须在 `run_meta.json` 顶层记录可选的 `presentmon_lost_etw_events`（非负整数，为 `presentmon.log` 中所有 `warning: N ETW events were lost.` 的累计值）。历史批次和 Android 批次可缺省该字段，不得导致 Schema 校验失败。PC 配置以 `presentmon_lost_etw_events_limit`（默认 `0`，严格失败）控制门禁；超过阈值时正式采集必须非零退出并保留现场，不得生成可计分汇总。
+
 Android `collection` 段必须保留采集环境与实际通道证据，至少包括：
 
 ```json
@@ -392,7 +394,7 @@ $$\text{ImoutoBench Score} = \exp\left(\frac{\sum_k w_k \ln(\text{SubScore}_k)}{
 ### 8.1 测量失真避坑清单
 
 1. **Windows 缓存污染**：连续测同一程序两次，第二次加载因 OS 文件缓存命中会快数倍；冷启动对比必须统一缓存状态。
-2. **PresentMon 权限与 OpenGL 口径**：PresentMon CLI 需在管理员权限下运行，否则可能无法解析 `--process_name`；OpenGL 应用仅采信 `msBetweenPresents` / `msBetweenDisplayChange`。
+2. **PresentMon 权限与 OpenGL 口径**：PresentMon CLI 需在管理员权限下运行，否则可能无法解析 `--process_name`；OpenGL 应用仅采信 `msBetweenPresents` / `msBetweenDisplayChange`。采集器必须按 UTF-16LE（BOM）/UTF-8 正确读取 `presentmon.log`，累计 `warning: N ETW events were lost.` 并在进入计分前执行上述 fail-closed 门禁。
 3. **DPI 与分辨率错配**：Windows 125%/150% 缩放下，原版 WOLF 可能被系统位图拉伸，而 Godot 启用 `allow_hidpi=true` 原生高分渲染；测核心基线时须统一记录实际渲染分辨率。
 4. **Android `gfxinfo` 漏帧**：绝对不要拿 `gfxinfo` 的结果直接对比 Godot 与 HBOX MV，必须使用 SurfaceFlinger 合成层时间戳或 Perfetto。
 5. **USB 供电干扰功耗**：插着数据线读 `current_now` 得到的是充放电净电流而非真实耗电，S4 场景必须纯电池 + 无线 ADB。
