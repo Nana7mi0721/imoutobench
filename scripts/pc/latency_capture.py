@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import os
@@ -74,6 +75,49 @@ class D2Detection:
     monotonic_ns: int
     mse: float
     ssim: float
+    qpc_ticks: int | None = None
+    confirmation_monotonic_ns: int | None = None
+    confirmation_qpc_ticks: int | None = None
+    qpc_frequency_hz: int | None = None
+
+
+class _WindowsQpcClock:
+    def __init__(self) -> None:
+        if os.name != "nt":
+            raise LatencyCaptureError(
+                "PresentMon QPC alignment requires Windows"
+            )
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._query_counter = kernel32.QueryPerformanceCounter
+        self._query_counter.argtypes = [ctypes.POINTER(ctypes.c_longlong)]
+        self._query_counter.restype = ctypes.c_int
+        query_frequency = kernel32.QueryPerformanceFrequency
+        query_frequency.argtypes = [ctypes.POINTER(ctypes.c_longlong)]
+        query_frequency.restype = ctypes.c_int
+        frequency = ctypes.c_longlong()
+        if not query_frequency(ctypes.byref(frequency)):
+            raise LatencyCaptureError(
+                "QueryPerformanceFrequency failed with Windows error "
+                f"{ctypes.get_last_error()}"
+            )
+        if frequency.value <= 0:
+            raise LatencyCaptureError(
+                "QueryPerformanceFrequency returned a non-positive value"
+            )
+        self.frequency_hz = int(frequency.value)
+
+    def now_ticks(self) -> int:
+        counter = ctypes.c_longlong()
+        if not self._query_counter(ctypes.byref(counter)):
+            raise LatencyCaptureError(
+                "QueryPerformanceCounter failed with Windows error "
+                f"{ctypes.get_last_error()}"
+            )
+        if counter.value < 0:
+            raise LatencyCaptureError(
+                "QueryPerformanceCounter returned a negative value"
+            )
+        return int(counter.value)
 
 
 @dataclass(frozen=True)
@@ -240,11 +284,13 @@ class WindowLatencyRecorder:
         *,
         target_fps: float = DEFAULT_TARGET_FPS,
         artifact_capture: WindowFrameCapture | None = None,
+        qpc_clock: _WindowsQpcClock | None = None,
     ) -> None:
         self._capture = capture
         self._artifact_capture = artifact_capture
         self._settings = settings
         self._target_fps = target_fps
+        self._qpc_clock = qpc_clock
         self._reference = cv2.imread(
             str(settings.reference_image), cv2.IMREAD_COLOR
         )
@@ -345,8 +391,13 @@ class WindowLatencyRecorder:
                 with self._lock:
                     self._error = f"window capture failed: {exc}"
                 return
+            qpc_ticks = (
+                self._qpc_clock.now_ticks()
+                if self._qpc_clock is not None
+                else None
+            )
             timestamp_ns = time.monotonic_ns()
-            self._match(frame, timestamp_ns)
+            self._match(frame, timestamp_ns, qpc_ticks)
             remaining = deadline - time.perf_counter()
             if remaining > 0.0:
                 time.sleep(remaining)
@@ -355,7 +406,12 @@ class WindowLatencyRecorder:
                 # instead of accumulating a growing backlog.
                 deadline = time.perf_counter()
 
-    def _match(self, frame: np.ndarray, timestamp_ns: int) -> None:
+    def _match(
+        self,
+        frame: np.ndarray,
+        timestamp_ns: int,
+        qpc_ticks: int | None = None,
+    ) -> None:
         settings = self._settings
         if frame.shape[:2] != self._frame_shape:
             with self._lock:
@@ -385,13 +441,33 @@ class WindowLatencyRecorder:
                         monotonic_ns=timestamp_ns,
                         mse=mse,
                         ssim=ssim,
+                        qpc_ticks=qpc_ticks,
+                        qpc_frequency_hz=(
+                            self._qpc_clock.frequency_hz
+                            if self._qpc_clock is not None
+                            else None
+                        ),
                     )
                 self._matches_in_a_row += 1
                 if (
                     self._matches_in_a_row >= settings.consecutive_frames
                     and self._detection is None
                 ):
-                    self._detection = self._match_run_start
+                    assert self._match_run_start is not None
+                    self._detection = D2Detection(
+                        frame_index=self._match_run_start.frame_index,
+                        monotonic_ns=self._match_run_start.monotonic_ns,
+                        mse=self._match_run_start.mse,
+                        ssim=self._match_run_start.ssim,
+                        qpc_ticks=self._match_run_start.qpc_ticks,
+                        confirmation_monotonic_ns=timestamp_ns,
+                        confirmation_qpc_ticks=qpc_ticks,
+                        qpc_frequency_hz=(
+                            self._qpc_clock.frequency_hz
+                            if self._qpc_clock is not None
+                            else None
+                        ),
+                    )
                     self._detected_frame = (
                         self._artifact_capture.grab().copy()
                         if self._artifact_capture is not None
@@ -400,6 +476,287 @@ class WindowLatencyRecorder:
             else:
                 self._matches_in_a_row = 0
                 self._match_run_start = None
+
+
+class ColdStartTtiCaptureSession:
+    """Keep one cold-start process alive after its stable-title confirmation."""
+
+    def __init__(
+        self,
+        *,
+        settings: PcD2Settings,
+        target_command: Sequence[str],
+        target_cwd: Path,
+        target_env: Mapping[str, str] | None,
+        window_timeout_seconds: float,
+        detection_timeout_seconds: float,
+        expected_client_size: tuple[int, int],
+        output_dir: Path,
+        target_fps: float = DEFAULT_TARGET_FPS,
+        qpc_clock: _WindowsQpcClock | None = None,
+    ) -> None:
+        if settings.kind != "cold_start_tti":
+            raise LatencyCaptureError(
+                "ColdStartTtiCaptureSession requires a cold_start_tti "
+                "configuration"
+            )
+        if window_timeout_seconds <= 0.0:
+            raise LatencyCaptureError("window_timeout_seconds must be > 0")
+        if detection_timeout_seconds <= 0.0:
+            raise LatencyCaptureError("detection_timeout_seconds must be > 0")
+        if target_fps <= 0.0 or not math.isfinite(target_fps):
+            raise LatencyCaptureError("target_fps must be a finite number > 0")
+
+        enable_dpi_awareness()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        self._settings = settings
+        self._output_dir = output_dir
+        self._target_fps = target_fps
+        self._qpc_clock = qpc_clock or _WindowsQpcClock()
+        self._capture: WindowFrameCapture | None = None
+        self._artifact_capture: WindowFrameCapture | None = None
+        self._recorder: WindowLatencyRecorder | None = None
+        self._timer_resolution: _TimerResolution | None = None
+        self._timer_active = False
+        self._closed = False
+        self._finished = False
+
+        self.launch_monotonic_ns = time.monotonic_ns()
+        self.process = subprocess.Popen(
+            list(target_command),
+            cwd=str(target_cwd),
+            env=os.environ | dict(target_env or {}),
+        )
+        try:
+            window_handle = _wait_for_window(
+                self.process, window_timeout_seconds
+            )
+            rect = client_rect_on_screen(window_handle)
+            expected_width, expected_height = expected_client_size
+            if (rect.width, rect.height) != (
+                expected_width,
+                expected_height,
+            ):
+                raise LatencyCaptureError(
+                    f"target client area is {rect.width}x{rect.height}; "
+                    f"expected {expected_width}x{expected_height}"
+                )
+            move_window_client_to(window_handle, 0, 0)
+            rect = client_rect_on_screen(window_handle)
+            _park_cursor_outside(rect)
+            roi = settings.roi
+            if roi is not None:
+                if (
+                    roi.x + roi.width > rect.width
+                    or roi.y + roi.height > rect.height
+                ):
+                    raise LatencyCaptureError(
+                        f"D2 reference region {roi.to_dict()} does not fit "
+                        f"inside the {rect.width}x{rect.height} client area"
+                    )
+                self._capture = WindowFrameCapture(
+                    window_handle,
+                    roi.width,
+                    roi.height,
+                    source_x=roi.x,
+                    source_y=roi.y,
+                )
+                self._artifact_capture = WindowFrameCapture(
+                    window_handle, rect.width, rect.height
+                )
+            else:
+                self._capture = WindowFrameCapture(
+                    window_handle, rect.width, rect.height
+                )
+            self._recorder = WindowLatencyRecorder(
+                self._capture,
+                settings,
+                target_fps=target_fps,
+                artifact_capture=self._artifact_capture,
+                qpc_clock=self._qpc_clock,
+            )
+            self._timer_resolution = _TimerResolution()
+            self._timer_resolution.__enter__()
+            self._timer_active = True
+            self._recorder.start()
+            self._detection_deadline = (
+                time.monotonic() + detection_timeout_seconds
+            )
+        except Exception:
+            self.close()
+            raise
+
+    @property
+    def detection(self) -> D2Detection | None:
+        return self._recorder.detection if self._recorder is not None else None
+
+    @property
+    def error(self) -> str | None:
+        return self._recorder.error if self._recorder is not None else None
+
+    @property
+    def qpc_frequency_hz(self) -> int:
+        return self._qpc_clock.frequency_hz
+
+    def now_qpc_ticks(self) -> int:
+        return self._qpc_clock.now_ticks()
+
+    def check_detection(self) -> D2Detection | None:
+        if self._closed:
+            raise LatencyCaptureError("cold-start capture session is closed")
+        assert self._recorder is not None
+        detection = self._recorder.detection
+        if detection is not None:
+            return detection
+        if self._recorder.error is not None:
+            raise LatencyCaptureError(self._recorder.error)
+        if self.process.poll() is not None:
+            raise LatencyCaptureError(
+                "target process exited before the D2 reference frame "
+                f"appeared (code {self.process.returncode})"
+            )
+        if time.monotonic() >= self._detection_deadline:
+            raise LatencyCaptureError(
+                f"no {self._settings.consecutive_frames}-frame stable "
+                "reference run was detected within "
+                f"{self._ready_detection_timeout:g}s"
+            )
+        return None
+
+    @property
+    def _ready_detection_timeout(self) -> float:
+        return self._settings.record_seconds
+
+    def finish_detection(self) -> PcD2Capture:
+        if self._finished:
+            raise LatencyCaptureError(
+                "cold-start detection was already finalized"
+            )
+        detection = self.check_detection()
+        if detection is None:
+            raise LatencyCaptureError(
+                "cannot finalize cold-start detection before it is available"
+            )
+        if detection.confirmation_monotonic_ns is None:
+            raise LatencyCaptureError(
+                "cold-start detection has no stable-confirmation timestamp"
+            )
+        if detection.confirmation_qpc_ticks is None:
+            raise LatencyCaptureError(
+                "cold-start detection has no stable-confirmation QPC timestamp"
+            )
+        assert self._recorder is not None
+        frames_examined = self._recorder.frames_examined
+        capture_fps = self._recorder.measured_fps
+        first_frame_monotonic_ns = self._recorder.first_frame_monotonic_ns
+        detected_frame = self._recorder.detected_frame
+        note: str | None = None
+        if first_frame_monotonic_ns is not None and detection.frame_index == 0:
+            note = (
+                "the reference frame was already visible when the capture "
+                "started; the cold-start endpoint may be truncated"
+            )
+        self._stop_screen_capture()
+        if detected_frame is not None:
+            cv2.imwrite(
+                str(self._output_dir / "d2_detected_frame.png"),
+                detected_frame,
+            )
+        latency_ms = (
+            detection.monotonic_ns - self.launch_monotonic_ns
+        ) / 1_000_000.0
+        if latency_ms < 0.0:
+            raise LatencyCaptureError(
+                "the cold-start reference frame was detected before launch"
+            )
+        self._finished = True
+        return PcD2Capture(
+            kind="cold_start_tti",
+            latency_ms=latency_ms,
+            detected_frame_index=detection.frame_index,
+            detected_timestamp_ms=detection.monotonic_ns / 1_000_000.0,
+            event_offset_ms=(
+                (
+                    self.launch_monotonic_ns - first_frame_monotonic_ns
+                )
+                / 1_000_000.0
+                if first_frame_monotonic_ns is not None
+                else None
+            ),
+            event_source="create_process",
+            mse=detection.mse,
+            ssim=detection.ssim,
+            frames_examined=frames_examined,
+            capture_fps=capture_fps,
+            reference_image=self._settings.reference_image.name,
+            roi=(
+                self._settings.roi.to_dict()
+                if self._settings.roi is not None
+                else None
+            ),
+            mse_threshold=self._settings.mse_threshold,
+            ssim_threshold=self._settings.ssim_threshold,
+            consecutive_frames=self._settings.consecutive_frames,
+            note=note,
+        )
+
+    def _stop_screen_capture(self) -> None:
+        if self._recorder is not None:
+            self._recorder.stop()
+        if self._timer_resolution is not None and self._timer_active:
+            self._timer_resolution.__exit__()
+            self._timer_active = False
+        if self._artifact_capture is not None:
+            self._artifact_capture.close()
+            self._artifact_capture = None
+        if self._capture is not None:
+            self._capture.close()
+            self._capture = None
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._stop_screen_capture()
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        self._closed = True
+
+    def __enter__(self) -> "ColdStartTtiCaptureSession":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+def start_cold_start_tti_capture(
+    *,
+    settings: PcD2Settings,
+    target_command: Sequence[str],
+    target_cwd: Path,
+    target_env: Mapping[str, str] | None = None,
+    window_timeout_seconds: float,
+    detection_timeout_seconds: float,
+    expected_client_size: tuple[int, int],
+    output_dir: Path,
+    target_fps: float = DEFAULT_TARGET_FPS,
+    qpc_clock: _WindowsQpcClock | None = None,
+) -> ColdStartTtiCaptureSession:
+    return ColdStartTtiCaptureSession(
+        settings=settings,
+        target_command=target_command,
+        target_cwd=target_cwd,
+        target_env=target_env,
+        window_timeout_seconds=window_timeout_seconds,
+        detection_timeout_seconds=detection_timeout_seconds,
+        expected_client_size=expected_client_size,
+        output_dir=output_dir,
+        target_fps=target_fps,
+        qpc_clock=qpc_clock,
+    )
 
 
 def _park_cursor_outside(rect: WindowRect) -> None:
