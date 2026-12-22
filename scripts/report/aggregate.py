@@ -75,6 +75,17 @@ def _is_finite_number(value: Any) -> bool:
     )
 
 
+def _presentmon_lost_etw_events(meta: Mapping[str, Any]) -> int | None:
+    value = meta.get("presentmon_lost_etw_events")
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= 0
+    ):
+        return value
+    return None
+
+
 def _discover_run_dirs(root: Path) -> list[Path]:
     candidates: set[Path] = set()
     for marker_name in ("run_meta.json", "summary_metrics.json"):
@@ -231,7 +242,13 @@ def aggregate_records(
     aggregates: list[dict[str, Any]] = []
     for (platform_group, engine_id, workload_id), group in sorted(grouped.items()):
         samples_by_metric: dict[str, list[float]] = {}
+        presentmon_lost_etw_events: dict[str, int] = {}
         for record in group:
+            lost_events = _presentmon_lost_etw_events(record.meta)
+            if lost_events is not None:
+                presentmon_lost_etw_events[str(record.meta["run_id"])] = (
+                    lost_events
+                )
             for metric_name, value in _flatten_numeric_metrics(
                 record.summary
             ).items():
@@ -274,20 +291,25 @@ def aggregate_records(
                 else:
                     observational_jitter_metrics.append(entry)
 
-        aggregates.append(
-            {
-                "platform_group": platform_group,
-                "engine_id": engine_id,
-                "workload_id": workload_id,
-                "round_count": len(group),
-                "run_ids": [str(record.meta["run_id"]) for record in group],
-                "metrics": dict(sorted(aggregated_metrics.items())),
-                "jitter_warning": bool(jitter_metrics),
-                "jitter_threshold": jitter_threshold,
-                "jitter_metrics": jitter_metrics,
-                "observational_jitter_metrics": observational_jitter_metrics,
-            }
-        )
+        aggregate: dict[str, Any] = {
+            "platform_group": platform_group,
+            "engine_id": engine_id,
+            "workload_id": workload_id,
+            "round_count": len(group),
+            "run_ids": [str(record.meta["run_id"]) for record in group],
+            "metrics": dict(sorted(aggregated_metrics.items())),
+            "jitter_warning": bool(jitter_metrics),
+            "jitter_threshold": jitter_threshold,
+            "jitter_metrics": jitter_metrics,
+            "observational_jitter_metrics": observational_jitter_metrics,
+        }
+        if presentmon_lost_etw_events:
+            ordered_losses = dict(sorted(presentmon_lost_etw_events.items()))
+            aggregate["presentmon_lost_etw_events"] = sum(
+                ordered_losses.values()
+            )
+            aggregate["presentmon_lost_etw_events_by_run"] = ordered_losses
+        aggregates.append(aggregate)
     return aggregates
 
 

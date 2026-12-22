@@ -28,13 +28,17 @@ from scripts.pc.run_pc_bench import (
     PcBenchError,
     PcTarget,
     PreflightError,
+    _enforce_presentmon_lost_etw_limit,
     _ensure_scripts_for_workload,
     _load_target,
     _presentmon_timed_duration,
+    _read_text_tail,
     build_engine_sequence,
     build_run_schedule,
     check_runtime_preconditions,
+    count_presentmon_lost_etw_events,
     load_pc_config,
+    parse_presentmon_lost_etw_events,
     parse_engine_list,
     parse_args,
     parse_scenario_rounds,
@@ -170,6 +174,70 @@ def test_presentmon_rejects_missing_interval_columns(tmp_path: Path) -> None:
     )
     with pytest.raises(PresentMonParseError, match="interval columns"):
         analyze_presentmon_csv(path)
+
+
+def test_presentmon_log_reader_handles_utf16le_bom_and_accumulates_etw_losses(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "presentmon.log"
+    text = (
+        "info: PresentMon 2.6.1 x64 starting\n"
+        "warning: 12 ETW events were lost.\n"
+        "info: capture active\n"
+        "warning: 5 ETW events were lost.\n"
+        "warning: 0 ETW events were lost.\n"
+        "info: capture complete\n"
+    )
+    path.write_bytes(b"\xff\xfe" + text.encode("utf-16-le"))
+
+    tail = _read_text_tail(path)
+    assert "\x00" not in tail
+    assert "warning: 5 ETW events were lost." in tail
+    assert count_presentmon_lost_etw_events(tail) == 17
+    assert parse_presentmon_lost_etw_events(path) == 17
+
+
+def test_presentmon_log_reader_handles_utf8_and_no_warning_log(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "presentmon.log"
+    text = "info: PresentMon 2.6.1 capture complete\n"
+    path.write_text(text, encoding="utf-8")
+
+    assert _read_text_tail(path) == text.strip()
+    assert parse_presentmon_lost_etw_events(path) == 0
+
+    warning_path = tmp_path / "presentmon_utf8_warning.log"
+    warning_path.write_text(
+        "warning: 4 ETW events were lost.\n", encoding="utf-8-sig"
+    )
+    assert parse_presentmon_lost_etw_events(warning_path) == 4
+
+
+def test_presentmon_lost_etw_gate_is_strict_and_preserves_log(
+    tmp_path: Path,
+) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    log = run_dir / "presentmon.log"
+    log.write_bytes(
+        b"\xff\xfe"
+        + "warning: 7 ETW events were lost.\n".encode("utf-16-le")
+    )
+
+    assert _enforce_presentmon_lost_etw_limit(log, 7) == 7
+    with pytest.raises(
+        PcBenchError,
+        match=r"presentmon_lost_etw_events=7.*limit 5",
+    ):
+        _enforce_presentmon_lost_etw_limit(log, 5)
+    assert log.is_file()
+    assert parse_presentmon_lost_etw_events(log) == 7
+
+
+def test_presentmon_lost_etw_gate_rejects_unreadable_log(tmp_path: Path) -> None:
+    with pytest.raises(PcBenchError, match="cannot read PresentMon log"):
+        _enforce_presentmon_lost_etw_limit(tmp_path / "missing.log", 0)
 
 
 def test_storage_probe_excludes_save_and_extra_directories(
@@ -452,6 +520,30 @@ def test_pc_config_parses_target_env_overrides(tmp_path: Path) -> None:
     }
     assert loaded.targets["wolf_original"].env == {}
     assert loaded.targets["imouto_life_monochrome"].env == {}
+
+
+def test_pc_config_parses_presentmon_lost_etw_limit(tmp_path: Path) -> None:
+    config = _example_pc_config()
+    config.pop("presentmon_lost_etw_events_limit", None)
+    assert (
+        load_pc_config(_write_pc_config(tmp_path, config))
+        .presentmon_lost_etw_events_limit
+        == 0
+    )
+
+    config["presentmon_lost_etw_events_limit"] = 25
+    assert (
+        load_pc_config(_write_pc_config(tmp_path, config))
+        .presentmon_lost_etw_events_limit
+        == 25
+    )
+
+    for invalid in (-1, 1.5, "0", True, None):
+        config["presentmon_lost_etw_events_limit"] = invalid
+        with pytest.raises(
+            PcBenchError, match="presentmon_lost_etw_events_limit"
+        ):
+            load_pc_config(_write_pc_config(tmp_path, config))
 
 
 @pytest.mark.parametrize(
@@ -879,3 +971,283 @@ def test_pc_main_interleaved_schedule_and_legacy_path(
         )
         == 2
     )
+
+
+def test_pc_main_returns_nonzero_when_presentmon_etw_gate_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as runner
+
+    target = SimpleNamespace(
+        engine_id="A",
+        executable_path=tmp_path / "A.exe",
+        package_path=None,
+        install_dir=tmp_path / "A",
+        save_excludes=(),
+    )
+    config = SimpleNamespace(
+        targets={"A": target},
+        workloads={"S1": SimpleNamespace(workload_id="S1")},
+        presentmon_cli_path=tmp_path / "PresentMon.exe",
+        presentmon_version_pin=None,
+    )
+    monkeypatch.setattr(runner, "load_pc_config", lambda _: config)
+    monkeypatch.setattr(
+        runner,
+        "_ensure_scripts_for_workload",
+        lambda *args, **kwargs: (None, None),
+    )
+    monkeypatch.setattr(
+        runner, "check_runtime_preconditions", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        runner, "detect_presentmon_version", lambda *args: "2.6.1"
+    )
+    monkeypatch.setattr(
+        runner,
+        "probe_storage",
+        lambda **kwargs: SimpleNamespace(summary_fields=lambda: {}),
+    )
+    monkeypatch.setattr(
+        runner, "collect_pc_metadata", lambda *args: {"model": "test"}
+    )
+
+    def reject_round(**kwargs: object) -> object:
+        raise PcBenchError(
+            "PresentMon reported 9 lost ETW event(s) "
+            "(presentmon_lost_etw_events=9), exceeding the configured limit 0"
+        )
+
+    monkeypatch.setattr(runner, "_run_single_round", reject_round)
+    exit_code = runner.main(
+        [
+            "--engine",
+            "A",
+            "--workload",
+            "S1",
+            "--output-root",
+            str(tmp_path / "raw"),
+        ]
+    )
+
+    assert exit_code == 1
+    stderr = capsys.readouterr().err
+    assert "run_pc_bench failed:" in stderr
+    assert "presentmon_lost_etw_events=9" in stderr
+
+
+def test_pc_run_single_round_enforces_etw_gate_and_records_count(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as runner
+
+    clock = [100.0]
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        runner.time,
+        "sleep",
+        lambda seconds: clock.__setitem__(
+            0, clock[0] + max(seconds, 0.001)
+        ),
+    )
+    monkeypatch.setattr(
+        runner, "_ensure_no_running_presentmon_sessions", lambda: None
+    )
+    monkeypatch.setattr(
+        runner, "_position_target_window", lambda process: None
+    )
+    monkeypatch.setattr(
+        runner, "_terminate_process_tree", lambda process, grace: None
+    )
+    monkeypatch.setattr(
+        runner, "_stop_presentmon_session", lambda session: None
+    )
+
+    def unexpected_analysis(*args: object, **kwargs: object) -> None:
+        raise AssertionError("ETW gate must run before PresentMon scoring")
+
+    monkeypatch.setattr(runner, "analyze_presentmon_csv", unexpected_analysis)
+
+    class _FakeProcess:
+        def __init__(self) -> None:
+            self.pid = 4321
+            self.returncode: int | None = None
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.returncode = 0
+            return 0
+
+        def terminate(self) -> None:
+            return None
+
+        def kill(self) -> None:
+            return None
+
+    warning_log = (
+        b"\xff\xfe"
+        + "warning: 9 ETW events were lost.\n".encode("utf-16-le")
+    )
+
+    def fake_popen(command: object, **kwargs: object) -> _FakeProcess:
+        if "PresentMon" in str(list(command)[0]):  # type: ignore[arg-type]
+            output = kwargs["stdout"]
+            os.write(output.fileno(), warning_log)  # type: ignore[union-attr]
+        return _FakeProcess()
+
+    monkeypatch.setattr(runner.subprocess, "Popen", fake_popen)
+
+    class _FakeSampler:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def prime(self) -> None:
+            return None
+
+        def sample(self, elapsed_seconds: float) -> SimpleNamespace:
+            return SimpleNamespace(
+                elapsed_seconds=elapsed_seconds,
+                timestamp_utc="2026-12-22T00:00:00Z",
+                pids=(4321,),
+                private_working_set_mb=100.0,
+                commit_size_mb=120.0,
+                normalized_cpu_pct=2.0,
+            )
+
+    monkeypatch.setattr(runner, "ProcessTreeSampler", _FakeSampler)
+
+    target = SimpleNamespace(
+        engine_id="test_engine",
+        display_name="Test",
+        engine_version="1",
+        executable_path=tmp_path / "Game.exe",
+        process_name="Game.exe",
+        install_dir=tmp_path,
+        package_path=None,
+        launch_args=(),
+        save_excludes=(),
+        d2_reference_overrides={},
+        env={},
+    )
+    workload = SimpleNamespace(
+        workload_id="S1",
+        save_entry="none",
+        sample_seconds=4.0,
+        capture_seconds=10.0,
+        launch_args=(),
+        prepare_script=None,
+        workload_script=None,
+        d2=None,
+    )
+    config = SimpleNamespace(
+        source_path=tmp_path / "pc_targets.json",
+        digest="test-digest",
+        presentmon_cli_path=tmp_path / "PresentMon.exe",
+        presentmon_version_pin=None,
+        presentmon_lost_etw_events_limit=0,
+        window_width=1024,
+        window_height=576,
+        window_mode="windowed",
+        targets={},
+        workloads={},
+        vram_counter_path=None,
+    )
+    storage = SimpleNamespace(
+        summary_fields=lambda: {
+            "package_mb": None,
+            "installed_total_mb": None,
+        },
+        files_counted=0,
+        skipped_symlinks=0,
+        excluded_directories=(),
+    )
+    context = SimpleNamespace(
+        presentmon_version="2.6.1",
+        device={
+            "model": "Benchmark Desktop",
+            "soc_or_cpu": "Example CPU 8-core",
+            "gpu": "Example GPU",
+            "ram_gb": 16,
+            "os_version": "Windows 11 x64",
+            "webview_version": None,
+            "display_resolution": "1024x576",
+            "refresh_rate_hz": 60,
+            "brightness_pct": 100,
+        },
+        storage=storage,
+    )
+    output_root = tmp_path / "raw"
+
+    with pytest.raises(
+        PcBenchError,
+        match=r"presentmon_lost_etw_events=9.*limit 0",
+    ):
+        runner._run_single_round(
+            config=config,  # type: ignore[arg-type]
+            target=target,  # type: ignore[arg-type]
+            workload=workload,  # type: ignore[arg-type]
+            round_index=1,
+            output_root=output_root,
+            cache_state="warm",
+            prepare_override=None,
+            workload_override=None,
+            context=context,  # type: ignore[arg-type]
+        )
+
+    run_dirs = [path for path in output_root.iterdir() if path.is_dir()]
+    assert len(run_dirs) == 1
+    run_dir = run_dirs[0]
+    assert (run_dir / "presentmon.log").is_file()
+    assert parse_presentmon_lost_etw_events(run_dir / "presentmon.log") == 9
+    assert not (run_dir / "run_meta.json").exists()
+    assert not (run_dir / "summary_metrics.json").exists()
+
+    monkeypatch.setattr(
+        runner,
+        "analyze_presentmon_csv",
+        lambda *args, **kwargs: SimpleNamespace(
+            interval_column="msBetweenPresents",
+            time_column="TimeInSeconds",
+            trimmed_rows=0,
+            dropped_rows_removed=0,
+            metrics={
+                "sample_frames": 600,
+                "avg_fps": 60.0,
+                "low_1pct_fps": 55.0,
+                "p95_frame_ms": 17.0,
+                "p99_frame_ms": 18.0,
+                "max_frame_ms": 25.0,
+                "jank_gt_16_67ms_pct": 1.0,
+                "jank_gt_33_33ms_pct": 0.0,
+            },
+        ),
+    )
+    config.presentmon_lost_etw_events_limit = 9
+    clock[0] = 100.0
+    success_root = tmp_path / "raw_success"
+    accepted_run_dir, _ = runner._run_single_round(
+        config=config,  # type: ignore[arg-type]
+        target=target,  # type: ignore[arg-type]
+        workload=workload,  # type: ignore[arg-type]
+        round_index=1,
+        output_root=success_root,
+        cache_state="warm",
+        prepare_override=None,
+        workload_override=None,
+        context=context,  # type: ignore[arg-type]
+    )
+    meta = json.loads(
+        (accepted_run_dir / "run_meta.json").read_text(encoding="utf-8")
+    )
+    assert meta["presentmon_lost_etw_events"] == 9
+    assert (accepted_run_dir / "summary_metrics.json").is_file()
