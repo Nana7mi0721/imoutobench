@@ -56,6 +56,11 @@ class PresentMonAnalysis:
     sample_start_ms: float
     sample_end_ms: float
     trim_seconds: float
+    window_mode: str
+    qpc_time_column: str | None
+    sample_start_qpc_ticks: int | None
+    sample_end_qpc_ticks: int | None
+    qpc_frequency_hz: float | None
 
     def diagnostics(self) -> dict[str, Any]:
         return {
@@ -76,6 +81,11 @@ class PresentMonAnalysis:
             "sample_start_ms": self.sample_start_ms,
             "sample_end_ms": self.sample_end_ms,
             "trim_seconds": self.trim_seconds,
+            "window_mode": self.window_mode,
+            "qpc_time_column": self.qpc_time_column,
+            "sample_start_qpc_ticks": self.sample_start_qpc_ticks,
+            "sample_end_qpc_ticks": self.sample_end_qpc_ticks,
+            "qpc_frequency_hz": self.qpc_frequency_hz,
         }
 
 
@@ -123,6 +133,28 @@ def _parse_optional_float(value: Any) -> float | None:
     except ValueError:
         return None
     return parsed if math.isfinite(parsed) else None
+
+
+def _parse_optional_nonnegative_integer(
+    value: Any, *, label: str, row_number: int
+) -> int | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.casefold() in {"na", "n/a", "nan", "null"}:
+        return None
+    try:
+        parsed = int(text)
+    except ValueError as exc:
+        raise PresentMonParseError(
+            f"row {row_number}: {label} must be a non-negative integer, "
+            f"got {value!r}"
+        ) from exc
+    if parsed < 0:
+        raise PresentMonParseError(
+            f"row {row_number}: {label} must be >= 0"
+        )
+    return parsed
 
 
 def _parse_dropped_flag(value: Any, row_number: int) -> bool:
@@ -182,6 +214,7 @@ def _read_csv_rows(
     float,
     _ColumnSelection | None,
     _ColumnSelection | None,
+    _ColumnSelection | None,
 ]:
     try:
         handle = csv_path.open("r", encoding="utf-8-sig", newline="")
@@ -197,6 +230,7 @@ def _read_csv_rows(
         displayed_time_column = _find_column(
             columns, V2_DISPLAYED_TIME_ALIASES
         )
+        qpc_time_column = _find_column(columns, ("QPCTime",))
         rows: list[tuple[int, dict[str, str]]] = []
         for row_number, row in enumerate(reader, start=2):
             if None in row:
@@ -212,6 +246,7 @@ def _read_csv_rows(
         time_multiplier,
         dropped_column,
         displayed_time_column,
+        qpc_time_column,
     )
 
 
@@ -219,6 +254,10 @@ def analyze_presentmon_csv(
     csv_path: str | Path,
     trim_seconds: float = 3.0,
     target_fps: float = DEFAULT_TARGET_FPS,
+    *,
+    sample_start_qpc_ticks: int | None = None,
+    sample_end_qpc_ticks: int | None = None,
+    qpc_frequency_hz: float | None = None,
 ) -> PresentMonAnalysis:
     if (
         isinstance(target_fps, bool)
@@ -229,6 +268,53 @@ def analyze_presentmon_csv(
         raise PresentMonParseError("target_fps must be a finite number > 0")
     if not math.isfinite(trim_seconds) or trim_seconds < 0.0:
         raise PresentMonParseError("trim_seconds must be a finite number >= 0")
+    qpc_window_values = (
+        sample_start_qpc_ticks,
+        sample_end_qpc_ticks,
+        qpc_frequency_hz,
+    )
+    qpc_window_enabled = any(
+        value is not None for value in qpc_window_values
+    )
+    if qpc_window_enabled:
+        if any(value is None for value in qpc_window_values):
+            raise PresentMonParseError(
+                "sample_start_qpc_ticks, sample_end_qpc_ticks, and "
+                "qpc_frequency_hz must be provided together"
+            )
+        if trim_seconds != 0.0:
+            raise PresentMonParseError(
+                "trim_seconds must be 0 when an explicit QPC window is used"
+            )
+        for label, value in (
+            ("sample_start_qpc_ticks", sample_start_qpc_ticks),
+            ("sample_end_qpc_ticks", sample_end_qpc_ticks),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+            ):
+                raise PresentMonParseError(
+                    f"{label} must be a non-negative integer"
+                )
+        assert sample_start_qpc_ticks is not None
+        assert sample_end_qpc_ticks is not None
+        assert qpc_frequency_hz is not None
+        if sample_end_qpc_ticks <= sample_start_qpc_ticks:
+            raise PresentMonParseError(
+                "sample_end_qpc_ticks must be greater than "
+                "sample_start_qpc_ticks"
+            )
+        if (
+            isinstance(qpc_frequency_hz, bool)
+            or not isinstance(qpc_frequency_hz, (int, float))
+            or not math.isfinite(float(qpc_frequency_hz))
+            or float(qpc_frequency_hz) <= 0.0
+        ):
+            raise PresentMonParseError(
+                "qpc_frequency_hz must be a finite number > 0"
+            )
     target_fps_value = float(target_fps)
     path = Path(csv_path)
     if not path.is_file():
@@ -241,6 +327,7 @@ def analyze_presentmon_csv(
         time_multiplier,
         dropped_column,
         displayed_time_column,
+        qpc_time_column,
     ) = _read_csv_rows(path)
     if not rows:
         raise PresentMonParseError("CSV file contains no frame rows")
@@ -286,12 +373,35 @@ def analyze_presentmon_csv(
 
     dropped_flags: list[bool] = []
     timestamps_ms: list[float | None] = []
+    qpc_ticks_values: list[int | None] = []
     for row_number, row in rows:
         dropped_flags.append(is_dropped(row_number, row))
         raw_time = _parse_optional_float(cell(row, time_column))
         timestamps_ms.append(
             raw_time * time_multiplier if raw_time is not None else None
         )
+        qpc_ticks_values.append(
+            _parse_optional_nonnegative_integer(
+                cell(row, qpc_time_column),
+                label="QPCTime",
+                row_number=row_number,
+            )
+            if qpc_window_enabled and qpc_time_column is not None
+            else None
+        )
+
+    if qpc_window_enabled:
+        if qpc_time_column is None:
+            raise PresentMonParseError(
+                "explicit QPC window requires a QPCTime CSV column"
+            )
+        assert qpc_frequency_hz is not None
+        for index, qpc_ticks in enumerate(qpc_ticks_values):
+            if qpc_ticks is None:
+                raise PresentMonParseError(
+                    f"row {index + 2}: QPCTime is required for explicit "
+                    "window filtering"
+                )
 
     valid_time_values = [value for value in timestamps_ms if value is not None]
     if valid_time_values:
@@ -309,13 +419,55 @@ def analyze_presentmon_csv(
         capture_start = 0.0
         capture_end = cumulative
 
-    sample_start = capture_start + trim_seconds * 1000.0
-    sample_end = capture_end - trim_seconds * 1000.0
-    if sample_end < sample_start:
-        raise PresentMonParseError(
-            f"capture duration {capture_end - capture_start:.3f} ms is shorter "
-            f"than the two {trim_seconds:g}s trim margins"
-        )
+    if qpc_window_enabled:
+        assert sample_start_qpc_ticks is not None
+        assert sample_end_qpc_ticks is not None
+        assert qpc_frequency_hz is not None
+        valid_qpc_ticks = [
+            qpc_ticks
+            for qpc_ticks in qpc_ticks_values
+            if qpc_ticks is not None
+        ]
+        if not valid_qpc_ticks:
+            raise PresentMonParseError(
+                "CSV has no QPCTime values for explicit window filtering"
+            )
+        qpc_scale_ms = 1000.0 / float(qpc_frequency_hz)
+        capture_qpc_start = min(valid_qpc_ticks)
+        capture_qpc_end = max(valid_qpc_ticks)
+        capture_start = 0.0
+        capture_end = (
+            capture_qpc_end - capture_qpc_start
+        ) * qpc_scale_ms
+        sample_start = (
+            sample_start_qpc_ticks - capture_qpc_start
+        ) * qpc_scale_ms
+        sample_end = (
+            sample_end_qpc_ticks - capture_qpc_start
+        ) * qpc_scale_ms
+        if sample_end <= sample_start:
+            raise PresentMonParseError(
+                "explicit QPC window is empty"
+            )
+        if sample_start <= 0.0:
+            raise PresentMonParseError(
+                "explicit QPC window has no pre-TTI capture rows"
+            )
+        maximum_tail_gap_ms = 2000.0 / target_fps_value
+        if sample_end > capture_end + maximum_tail_gap_ms:
+            raise PresentMonParseError(
+                "PresentMon CSV ends "
+                f"{sample_end - capture_end:.3f} ms before the explicit QPC "
+                f"window closes (allowance {maximum_tail_gap_ms:.3f} ms)"
+            )
+    else:
+        sample_start = capture_start + trim_seconds * 1000.0
+        sample_end = capture_end - trim_seconds * 1000.0
+        if sample_end < sample_start:
+            raise PresentMonParseError(
+                f"capture duration {capture_end - capture_start:.3f} ms is "
+                f"shorter than the two {trim_seconds:g}s trim margins"
+            )
 
     intervals: list[float] = []
     rows_in_window = 0
@@ -323,11 +475,26 @@ def analyze_presentmon_csv(
     invalid_rows = 0
     tolerance = 1e-6
     for index, (_, row) in enumerate(rows):
-        timestamp = timestamps_ms[index]
-        if timestamp is None:
-            continue
-        if timestamp < sample_start - tolerance or timestamp > sample_end + tolerance:
-            continue
+        if qpc_window_enabled:
+            assert sample_start_qpc_ticks is not None
+            assert sample_end_qpc_ticks is not None
+            qpc_ticks = qpc_ticks_values[index]
+            assert qpc_ticks is not None
+            if not (
+                sample_start_qpc_ticks
+                < qpc_ticks
+                <= sample_end_qpc_ticks
+            ):
+                continue
+        else:
+            timestamp = timestamps_ms[index]
+            if timestamp is None:
+                continue
+            if (
+                timestamp < sample_start - tolerance
+                or timestamp > sample_end + tolerance
+            ):
+                continue
         rows_in_window += 1
         if dropped_flags[index]:
             dropped_removed += 1
@@ -400,6 +567,19 @@ def analyze_presentmon_csv(
         sample_start_ms=sample_start,
         sample_end_ms=sample_end,
         trim_seconds=trim_seconds,
+        window_mode="qpc" if qpc_window_enabled else "trim",
+        qpc_time_column=(
+            qpc_time_column.actual_name
+            if qpc_time_column is not None
+            else None
+        ),
+        sample_start_qpc_ticks=sample_start_qpc_ticks,
+        sample_end_qpc_ticks=sample_end_qpc_ticks,
+        qpc_frequency_hz=(
+            float(qpc_frequency_hz)
+            if qpc_frequency_hz is not None
+            else None
+        ),
     )
 
 

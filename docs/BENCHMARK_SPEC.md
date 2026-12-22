@@ -193,6 +193,10 @@ WOLF_DATA_ROOT=<path/to/Data> cargo test --release -p wolf-game --test m3_perf_b
 | **S3b** | 深夜互动 UI 压测 | PC / Android | PC 组：**Slot 2**（Day 1 深夜）；Android 组《妹生活》HBOX：**Slot 1 推进至深夜**（推进阶段不计时）；LWSMF Android：直接读 **Slot 2/槽位 04** 深夜存档 | 60s | 进入 Day 1 深夜画面稳定 3 秒后开启采样，反复触发/操作/关闭夜间互动 UI（测全作最重 UI 合成负载下的展开耗时、1% Low FPS、P99/Max 帧耗时与 GC/解码毛刺） |
 | **S4** | 连续巡航续航与温控 | Android | **Slot 1**（Day 1 正常卧室） | 300s（5 分钟） | 无线 ADB 拔线状态，从 Slot 1 进入卧室后持续运行 5 分钟（静置或固定节奏交互），采样电池功耗、温升与后段帧率衰减 |
 
+PC S1 必须在**同一个游戏进程实例**内完成冷启动、TTI 检测、稳定确认和随后 30 秒稳态采样，不得先启动一个进程测 TTI、再启动第二个进程采指标。采集器在启动目标前开启 PresentMon，并以 `--qpc_time` 保留 QPC 时基；首个连续稳定标题帧用于计算 TTI，连续匹配帧完成确认的时刻作为稳态窗口起点。正式帧指标只纳入确认时刻之后的 PresentMon 帧，资源指标只纳入同一时刻之后的进程树样本；两者均持续到确认后满 30 秒。启动阶段帧和内存样本仍保留在原始 CSV 中供诊断，但不得进入 S1 的 `frame_pacing` 或 `resources`。
+
+PC S1 的 `run_meta.json.collection` 必须记录 `tti_timestamp`、`sample_start_timestamp`、`sample_end_timestamp`（各含 `monotonic_ns`、`qpc_ticks`、`qpc_frequency_hz`）以及实测 `steady_state_seconds`。新批次以 `presentmon_window_mode = "qpc"` 和 `presentmon_trim_seconds = 0` 标识事件驱动窗口；历史批次的固定 3 秒裁剪字段仍保持可读与可校验，不得改写或补造时间戳。
+
 ### 5.1 S3c 长时切图回落 / 快进高压观测（非计分草案）
 
 S3c 是预留给后续版本的**非计分观测场景**，不进入 `configs/scoring_weights.json`，不影响现有 PC/Android 正式批次与 `spec_version = "1.1"` 原始采集目录的兼容性。

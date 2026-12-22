@@ -27,6 +27,7 @@ from scripts.pc.latency_capture import (
     load_d2_reference_settings,
     load_d2_workload_settings,
     read_d2_event_timestamp_ns,
+    start_cold_start_tti_capture,
 )
 from scripts.pc.run_pc_bench import (
     _resolve_d2_settings,
@@ -235,7 +236,22 @@ def test_pc_latency_recorder_reports_the_first_stable_reference_run(
         reference.copy(),
         reference.copy(),
     ]
-    recorder = WindowLatencyRecorder(_FakeCapture(frames), settings)  # type: ignore[arg-type]
+
+    class _FakeQpcClock:
+        frequency_hz = 10_000_000
+
+        def __init__(self) -> None:
+            self.value = 1_000
+
+        def now_ticks(self) -> int:
+            self.value += 1_000
+            return self.value
+
+    recorder = WindowLatencyRecorder(
+        _FakeCapture(frames),
+        settings,
+        qpc_clock=_FakeQpcClock(),  # type: ignore[arg-type]
+    )
     recorder.start()
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline and recorder.detection is None:
@@ -246,8 +262,167 @@ def test_pc_latency_recorder_reports_the_first_stable_reference_run(
     assert detection.frame_index == 2
     assert detection.mse == pytest.approx(0.0, abs=1e-6)
     assert detection.ssim == pytest.approx(1.0, abs=1e-6)
+    assert detection.qpc_ticks is not None
+    assert detection.confirmation_monotonic_ns is not None
+    assert detection.confirmation_monotonic_ns >= detection.monotonic_ns
+    assert detection.confirmation_qpc_ticks is not None
+    assert detection.confirmation_qpc_ticks > detection.qpc_ticks
+    assert detection.qpc_frequency_hz == 10_000_000
     assert recorder.frames_examined >= 5
     assert recorder.measured_fps is not None
+
+
+def test_cold_start_session_keeps_one_process_alive_after_tti(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.pc.latency_capture as latency_capture_module
+
+    class _FakeProcess:
+        pid = 4321
+
+        def __init__(self) -> None:
+            self.returncode: int | None = None
+            self.terminated = False
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.terminated = True
+            self.returncode = 0
+
+        def kill(self) -> None:
+            self.terminate()
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    process = _FakeProcess()
+
+    class _FakeQpcClock:
+        frequency_hz = 10_000_000
+
+        def __init__(self) -> None:
+            self.value = 10_000
+
+        def now_ticks(self) -> int:
+            self.value += 1_000
+            return self.value
+
+    qpc_clock = _FakeQpcClock()
+
+    class _FakeRecorder:
+        def __init__(
+            self, capture: object, settings: object, **kwargs: object
+        ) -> None:
+            clock = qpc_clock
+            tti_ns = time.monotonic_ns() + 1_000_000_000
+            self.detection = D2Detection(
+                frame_index=1,
+                monotonic_ns=tti_ns,
+                mse=0.0,
+                ssim=1.0,
+                qpc_ticks=clock.now_ticks(),
+                confirmation_monotonic_ns=tti_ns + 50_000_000,
+                confirmation_qpc_ticks=clock.now_ticks(),
+                qpc_frequency_hz=clock.frequency_hz,
+            )
+            self.error = None
+            self.frames_examined = 4
+            self.first_frame_monotonic_ns = tti_ns - 1_000_000
+            self.detected_frame = None
+            self.measured_fps = 60.0
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            return None
+
+    class _FakeCapture:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _FakeTimerResolution:
+        def __enter__(self) -> "_FakeTimerResolution":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        latency_capture_module, "enable_dpi_awareness", lambda: None
+    )
+    monkeypatch.setattr(
+        latency_capture_module.subprocess,
+        "Popen",
+        lambda *args, **kwargs: process,
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "_wait_for_window",
+        lambda process, timeout: 100,
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "client_rect_on_screen",
+        lambda handle: WindowRect(0, 0, 1024, 576),
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "move_window_client_to",
+        lambda *args: None,
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "_park_cursor_outside",
+        lambda rect: None,
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "WindowFrameCapture", _FakeCapture
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "WindowLatencyRecorder", _FakeRecorder
+    )
+    monkeypatch.setattr(
+        latency_capture_module,
+        "_TimerResolution",
+        _FakeTimerResolution,
+    )
+
+    settings = PcD2Settings(
+        kind="cold_start_tti",
+        reference_image=tmp_path / "reference.png",
+        record_seconds=20.0,
+        roi=None,
+        mse_threshold=100.0,
+        ssim_threshold=0.98,
+        consecutive_frames=3,
+    )
+    session = start_cold_start_tti_capture(
+        settings=settings,
+        target_command=["Game.exe"],
+        target_cwd=tmp_path,
+        window_timeout_seconds=60.0,
+        detection_timeout_seconds=20.0,
+        expected_client_size=(1024, 576),
+        output_dir=tmp_path / "out",
+        qpc_clock=qpc_clock,  # type: ignore[arg-type]
+    )
+
+    assert session.process is process
+    assert session.check_detection() is session.detection
+    capture = session.finish_detection()
+    assert capture.kind == "cold_start_tti"
+    assert capture.latency_ms is not None
+    assert not process.terminated
+
+    session.close()
+    assert process.terminated
 
 
 def test_pc_d2_settings_resolution_requires_an_engine_reference() -> None:

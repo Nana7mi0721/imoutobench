@@ -35,14 +35,17 @@ from scripts.pc.presentmon_parser import (  # noqa: E402
     analyze_presentmon_csv,
 )
 from scripts.pc.latency_capture import (  # noqa: E402
+    ColdStartTtiCaptureSession,
     D2ReferenceSettings,
     D2WorkloadSettings,
+    D2Detection,
     LatencyCaptureError,
     PcD2Capture,
     PcD2Settings,
     capture_d2_latency,
     load_d2_reference_settings,
     load_d2_workload_settings,
+    start_cold_start_tti_capture,
 )
 from scripts.pc.window_capture import (  # noqa: E402
     WindowCaptureError,
@@ -71,6 +74,7 @@ MB_DIVISOR = 1024 * 1024
 PRESENTMON_TRIM_PADDING_SECONDS = 3.0
 PRESENTMON_STARTUP_WAIT_SECONDS = 1.0
 PRESENTMON_TIMED_STOP_MARGIN_SECONDS = 10.0
+D2_WINDOW_TIMEOUT_SECONDS = 60.0
 PROCESS_SAMPLE_INTERVAL_SECONDS = 1.0
 TARGET_TERMINATE_GRACE_SECONDS = 5.0
 PRESENTMON_EXIT_GRACE_SECONDS = 30.0
@@ -1320,8 +1324,10 @@ def _presentmon_command(
     output_csv: Path,
     session_name: str,
     timeout_seconds: float,
+    *,
+    emit_qpc_time: bool = False,
 ) -> list[str]:
-    return [
+    command = [
         str(config.presentmon_cli_path),
         "--process_name",
         target.process_name,
@@ -1336,6 +1342,9 @@ def _presentmon_command(
         "--session_name",
         session_name,
     ]
+    if emit_qpc_time:
+        command.append("--qpc_time")
+    return command
 
 
 def _presentmon_timed_duration(capture_seconds: float) -> float:
@@ -1343,6 +1352,17 @@ def _presentmon_timed_duration(capture_seconds: float) -> float:
         PRESENTMON_STARTUP_WAIT_SECONDS
         + capture_seconds
         + PRESENTMON_TIMED_STOP_MARGIN_SECONDS
+    )
+
+
+def _s1_presentmon_timed_duration(
+    settings: PcD2Settings, sample_seconds: float
+) -> float:
+    maximum_startup_seconds = (
+        D2_WINDOW_TIMEOUT_SECONDS + settings.record_seconds
+    )
+    return _presentmon_timed_duration(
+        maximum_startup_seconds + sample_seconds
     )
 
 
@@ -1596,7 +1616,15 @@ def _run_single_round(
             ]
             d2_settings = _resolve_d2_settings(target, workload)
             d2_capture: PcD2Capture | None = None
-            if d2_settings is not None:
+            s1_capture_session: ColdStartTtiCaptureSession | None = None
+            s1_detection: D2Detection | None = None
+            s1_sample_start_monotonic_ns: int | None = None
+            s1_sample_start_qpc_ticks: int | None = None
+            s1_sample_end_monotonic_ns: int | None = None
+            s1_sample_end_qpc_ticks: int | None = None
+            s1_sample_start_elapsed: float | None = None
+            s1_sample_end_elapsed: float | None = None
+            if d2_settings is not None and workload.workload_id != "S1":
                 d2_capture = _run_d2_sub_pass(
                     config=config,
                     target=target,
@@ -1605,11 +1633,24 @@ def _run_single_round(
                     prepare_script=prepare_script,
                     run_dir=run_dir,
                 )
-            presentmon_timeout = _presentmon_timed_duration(
-                workload.capture_seconds
-            )
+            if workload.workload_id == "S1":
+                if (
+                    d2_settings is None
+                    or d2_settings.kind != "cold_start_tti"
+                ):
+                    raise PcBenchError(
+                        "S1 requires a cold_start_tti D2 configuration so "
+                        "steady-state sampling can start after TTI confirmation"
+                    )
+                presentmon_timeout = _s1_presentmon_timed_duration(
+                    d2_settings, workload.sample_seconds
+                )
+            else:
+                presentmon_timeout = _presentmon_timed_duration(
+                    workload.capture_seconds
+                )
 
-            def start_presentmon() -> None:
+            def start_presentmon(*, emit_qpc_time: bool = False) -> None:
                 nonlocal presentmon_process
                 presentmon_process = subprocess.Popen(
                     _presentmon_command(
@@ -1618,6 +1659,7 @@ def _run_single_round(
                         presentmon_csv,
                         session_name,
                         presentmon_timeout,
+                        emit_qpc_time=emit_qpc_time,
                     ),
                     stdout=presentmon_output,
                     stderr=subprocess.STDOUT,
@@ -1627,7 +1669,8 @@ def _run_single_round(
                 )
 
             if workload.workload_id == "S1":
-                start_presentmon()
+                assert d2_settings is not None
+                start_presentmon(emit_qpc_time=True)
                 assert presentmon_process is not None
                 time.sleep(PRESENTMON_STARTUP_WAIT_SECONDS)
                 if presentmon_process.poll() is not None:
@@ -1636,15 +1679,78 @@ def _run_single_round(
                         f"PresentMon exited during startup with code "
                         f"{presentmon_process.returncode}: {detail}"
                     )
-                target_process = subprocess.Popen(
-                    target_command,
-                    cwd=str(target.executable_path.parent),
-                    env=target_environment(target),
+                s1_capture_session = stack.enter_context(
+                    start_cold_start_tti_capture(
+                        settings=d2_settings,
+                        target_command=target_command,
+                        target_cwd=target.executable_path.parent,
+                        target_env=target_environment(target),
+                        window_timeout_seconds=D2_WINDOW_TIMEOUT_SECONDS,
+                        detection_timeout_seconds=(
+                            d2_settings.record_seconds
+                        ),
+                        expected_client_size=(
+                            config.window_width,
+                            config.window_height,
+                        ),
+                        output_dir=run_dir,
+                        target_fps=target_fps,
+                    )
                 )
-                _position_target_window(target_process)
+                target_process = s1_capture_session.process
+                capture_start = (
+                    s1_capture_session.launch_monotonic_ns / 1_000_000_000.0
+                )
                 sampler = ProcessTreeSampler(target_process.pid)
                 sampler.prime()
-                capture_start = time.monotonic()
+                last_sample_at = capture_start
+                while s1_capture_session.check_detection() is None:
+                    now = time.monotonic()
+                    if target_process.poll() is not None:
+                        raise PcBenchError(
+                            "target process exited before S1 TTI confirmation "
+                            f"with code {target_process.returncode}"
+                        )
+                    if presentmon_process.poll() is not None:
+                        detail = _read_text_tail(presentmon_log)
+                        raise PcBenchError(
+                            "PresentMon exited before S1 TTI confirmation "
+                            f"with code {presentmon_process.returncode}: "
+                            f"{detail}"
+                        )
+                    if (
+                        now - last_sample_at
+                        >= PROCESS_SAMPLE_INTERVAL_SECONDS
+                    ):
+                        samples.append(sampler.sample(now - capture_start))
+                        _write_process_samples_csv(process_csv, samples)
+                        last_sample_at = now
+                    time.sleep(0.02)
+                s1_detection = s1_capture_session.check_detection()
+                assert s1_detection is not None
+                d2_capture = s1_capture_session.finish_detection()
+                if s1_detection.confirmation_monotonic_ns is None:
+                    raise PcBenchError(
+                        "S1 TTI confirmation has no monotonic timestamp"
+                    )
+                if s1_detection.confirmation_qpc_ticks is None:
+                    raise PcBenchError(
+                        "S1 TTI confirmation has no QPC timestamp"
+                    )
+                s1_sample_start_monotonic_ns = (
+                    s1_detection.confirmation_monotonic_ns
+                )
+                s1_sample_start_qpc_ticks = (
+                    s1_detection.confirmation_qpc_ticks
+                )
+                sample_start_seconds = (
+                    s1_sample_start_monotonic_ns / 1_000_000_000.0
+                )
+                s1_sample_start_elapsed = (
+                    sample_start_seconds - capture_start
+                )
+                deadline = sample_start_seconds + workload.sample_seconds
+                workload_start = sample_start_seconds
             else:
                 target_process = subprocess.Popen(
                     target_command,
@@ -1677,6 +1783,10 @@ def _run_single_round(
                 start_presentmon()
                 assert presentmon_process is not None
                 capture_start = time.monotonic()
+                deadline = capture_start + workload.capture_seconds
+                workload_start = (
+                    capture_start + PRESENTMON_TRIM_PADDING_SECONDS
+                )
 
             if config.vram_counter_path is not None:
                 typeperf_path = shutil.which("typeperf")
@@ -1684,7 +1794,14 @@ def _run_single_round(
                     raise PcBenchError(
                         "vram_counter_path is configured but typeperf.exe is unavailable"
                     )
-                vram_sample_count = int(math.ceil(workload.capture_seconds)) + 2
+                vram_duration_seconds = (
+                    workload.sample_seconds
+                    if workload.workload_id == "S1"
+                    else workload.capture_seconds
+                )
+                vram_sample_count = (
+                    int(math.ceil(vram_duration_seconds)) + 2
+                )
                 assert vram_output is not None
                 vram_process = subprocess.Popen(
                     [
@@ -1705,10 +1822,6 @@ def _run_single_round(
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
 
-            deadline = capture_start + workload.capture_seconds
-            workload_start = (
-                capture_start + PRESENTMON_TRIM_PADDING_SECONDS
-            )
             script_started = False
             script_terminated = False
             script_return_code: int | None = None
@@ -1777,6 +1890,35 @@ def _run_single_round(
                 samples.append(sampler.sample(time.monotonic() - capture_start))
                 _write_process_samples_csv(process_csv, samples)
 
+            if workload.workload_id == "S1":
+                assert s1_capture_session is not None
+                assert s1_sample_start_monotonic_ns is not None
+                s1_sample_end_monotonic_ns = round(
+                    time.monotonic() * 1_000_000_000
+                )
+                if (
+                    s1_sample_end_monotonic_ns
+                    <= s1_sample_start_monotonic_ns
+                ):
+                    raise PcBenchError(
+                        "S1 steady-state end timestamp did not advance past "
+                        "the TTI confirmation"
+                    )
+                s1_sample_end_qpc_ticks = (
+                    s1_capture_session.now_qpc_ticks()
+                )
+                assert s1_sample_start_qpc_ticks is not None
+                if s1_sample_end_qpc_ticks <= s1_sample_start_qpc_ticks:
+                    raise PcBenchError(
+                        "S1 steady-state QPC window did not advance past the "
+                        "TTI confirmation"
+                    )
+                assert s1_sample_start_elapsed is not None
+                s1_sample_end_elapsed = (
+                    s1_sample_end_monotonic_ns / 1_000_000_000.0
+                    - capture_start
+                )
+
             if script_process is not None and script_process.poll() is None:
                 script_terminated = True
                 script_process.terminate()
@@ -1843,24 +1985,50 @@ def _run_single_round(
                         f"{detail}"
                     )
 
-            presentmon_analysis = analyze_presentmon_csv(
-                presentmon_csv,
-                trim_seconds=PRESENTMON_TRIM_PADDING_SECONDS,
-                target_fps=target_fps,
-            )
+            if workload.workload_id == "S1":
+                assert s1_capture_session is not None
+                assert s1_sample_start_qpc_ticks is not None
+                assert s1_sample_end_qpc_ticks is not None
+                presentmon_analysis = analyze_presentmon_csv(
+                    presentmon_csv,
+                    trim_seconds=0.0,
+                    target_fps=target_fps,
+                    sample_start_qpc_ticks=s1_sample_start_qpc_ticks,
+                    sample_end_qpc_ticks=s1_sample_end_qpc_ticks,
+                    qpc_frequency_hz=(
+                        s1_capture_session.qpc_frequency_hz
+                    ),
+                )
+            else:
+                presentmon_analysis = analyze_presentmon_csv(
+                    presentmon_csv,
+                    trim_seconds=PRESENTMON_TRIM_PADDING_SECONDS,
+                    target_fps=target_fps,
+                )
             frame_budget_ms = 1000.0 / target_fps
             jank_gt_1_5x_budget_threshold_ms = (
                 JANK_BUDGET_MULTIPLIER * frame_budget_ms
             )
-            effective_samples = [
-                sample
-                for sample in samples
-                if PRESENTMON_TRIM_PADDING_SECONDS - 1e-6
-                <= sample.elapsed_seconds
-                <= workload.capture_seconds
-                - PRESENTMON_TRIM_PADDING_SECONDS
-                + 1e-6
-            ]
+            if workload.workload_id == "S1":
+                assert s1_sample_start_elapsed is not None
+                assert s1_sample_end_elapsed is not None
+                effective_samples = [
+                    sample
+                    for sample in samples
+                    if s1_sample_start_elapsed + 1e-6
+                    < sample.elapsed_seconds
+                    <= s1_sample_end_elapsed + 1e-6
+                ]
+            else:
+                effective_samples = [
+                    sample
+                    for sample in samples
+                    if PRESENTMON_TRIM_PADDING_SECONDS - 1e-6
+                    <= sample.elapsed_seconds
+                    <= workload.capture_seconds
+                    - PRESENTMON_TRIM_PADDING_SECONDS
+                    + 1e-6
+                ]
             resources, resource_diagnostics = _resource_metrics(
                 effective_samples
             )
@@ -1872,8 +2040,16 @@ def _run_single_round(
                 resources["vram_median_mb"] = parse_typeperf_vram_csv(
                     vram_csv,
                     sorted(observed_pids),
-                    trim_seconds=PRESENTMON_TRIM_PADDING_SECONDS,
-                    duration_seconds=workload.capture_seconds,
+                    trim_seconds=(
+                        0.0
+                        if workload.workload_id == "S1"
+                        else PRESENTMON_TRIM_PADDING_SECONDS
+                    ),
+                    duration_seconds=(
+                        workload.sample_seconds
+                        if workload.workload_id == "S1"
+                        else workload.capture_seconds
+                    ),
                 )
                 vram_source = "windows_typeperf_gpu_process_memory"
 
@@ -1884,6 +2060,58 @@ def _run_single_round(
             }
             if d2_capture is not None:
                 latency_ms[d2_capture.kind] = d2_capture.latency_ms
+            steady_state_metadata: dict[str, Any] = {}
+            if workload.workload_id == "S1":
+                assert s1_capture_session is not None
+                assert s1_detection is not None
+                assert s1_sample_start_monotonic_ns is not None
+                assert s1_sample_end_monotonic_ns is not None
+                assert s1_sample_start_qpc_ticks is not None
+                assert s1_sample_end_qpc_ticks is not None
+                if s1_detection.qpc_ticks is None:
+                    raise PcBenchError(
+                        "S1 TTI first-frame timestamp has no QPC value"
+                    )
+                qpc_frequency_hz = s1_capture_session.qpc_frequency_hz
+                steady_state_seconds = (
+                    s1_sample_end_monotonic_ns
+                    - s1_sample_start_monotonic_ns
+                ) / 1_000_000_000.0
+                if steady_state_seconds <= 0.0:
+                    raise PcBenchError(
+                        "S1 steady-state duration must be positive"
+                    )
+                if steady_state_seconds + 0.05 < workload.sample_seconds:
+                    raise PcBenchError(
+                        "S1 steady-state window ended before the requested "
+                        f"{workload.sample_seconds:g}s "
+                        f"({steady_state_seconds:.3f}s captured)"
+                    )
+                steady_state_metadata = {
+                    "tti_timestamp": {
+                        "monotonic_ns": s1_detection.monotonic_ns,
+                        "qpc_ticks": s1_detection.qpc_ticks,
+                        "qpc_frequency_hz": qpc_frequency_hz,
+                    },
+                    "sample_start_timestamp": {
+                        "monotonic_ns": s1_sample_start_monotonic_ns,
+                        "qpc_ticks": s1_sample_start_qpc_ticks,
+                        "qpc_frequency_hz": qpc_frequency_hz,
+                    },
+                    "sample_end_timestamp": {
+                        "monotonic_ns": s1_sample_end_monotonic_ns,
+                        "qpc_ticks": s1_sample_end_qpc_ticks,
+                        "qpc_frequency_hz": qpc_frequency_hz,
+                    },
+                    "steady_state_seconds": steady_state_seconds,
+                    "requested_steady_state_seconds": (
+                        workload.sample_seconds
+                    ),
+                    "steady_state_start_rule": (
+                        "first PresentMon frame after stable-title "
+                        "confirmation"
+                    ),
+                }
             summary = {
                 "suite": SUITE_NAME,
                 "run_id": run_id,
@@ -1930,9 +2158,29 @@ def _run_single_round(
                         if workload.workload_id != "S1"
                         else None
                     ),
-                    "presentmon_trim_seconds": PRESENTMON_TRIM_PADDING_SECONDS,
+                    "presentmon_trim_seconds": (
+                        0.0
+                        if workload.workload_id == "S1"
+                        else PRESENTMON_TRIM_PADDING_SECONDS
+                    ),
                     "presentmon_interval_column": presentmon_analysis.interval_column,
                     "presentmon_time_column": presentmon_analysis.time_column,
+                    "presentmon_window_mode": getattr(
+                        presentmon_analysis, "window_mode", "trim"
+                    ),
+                    "presentmon_qpc_time_column": getattr(
+                        presentmon_analysis, "qpc_time_column", None
+                    ),
+                    "presentmon_sample_start_qpc_ticks": getattr(
+                        presentmon_analysis,
+                        "sample_start_qpc_ticks",
+                        None,
+                    ),
+                    "presentmon_sample_end_qpc_ticks": getattr(
+                        presentmon_analysis,
+                        "sample_end_qpc_ticks",
+                        None,
+                    ),
                     "presentmon_rows_trimmed": presentmon_analysis.trimmed_rows,
                     "presentmon_dropped_rows_removed": (
                         presentmon_analysis.dropped_rows_removed
@@ -1955,6 +2203,7 @@ def _run_single_round(
                         if d2_capture is not None
                         else None
                     ),
+                    **steady_state_metadata,
                     **resource_diagnostics,
                 },
             }

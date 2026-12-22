@@ -222,6 +222,103 @@ def test_presentmon_target_normalized_jank_counts_true_overruns(
     )
 
 
+def test_presentmon_qpc_window_excludes_startup_and_keeps_exact_tti_window(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "tti_aligned.csv"
+    qpc_frequency_hz = 10_000_000
+    frame_budget_ms = 1000.0 / 60.0
+    elapsed_ms = 0.0
+    rows: list[tuple[float, int, float]] = []
+    while elapsed_ms < 12_800.0:
+        rows.append(
+            (
+                elapsed_ms,
+                round(elapsed_ms * qpc_frequency_hz / 1000.0),
+                frame_budget_ms,
+            )
+        )
+        elapsed_ms += frame_budget_ms
+    rows.append(
+        (
+            elapsed_ms,
+            round(elapsed_ms * qpc_frequency_hz / 1000.0),
+            200.0,
+        )
+    )
+    elapsed_ms += 200.0
+    inserted_overrun = False
+    while elapsed_ms <= 45_000.0:
+        interval_ms = frame_budget_ms
+        if not inserted_overrun and elapsed_ms >= 20_000.0:
+            interval_ms = 2.0 * frame_budget_ms
+            inserted_overrun = True
+        rows.append(
+            (
+                elapsed_ms,
+                round(elapsed_ms * qpc_frequency_hz / 1000.0),
+                interval_ms,
+            )
+        )
+        elapsed_ms += interval_ms
+
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["TimeInSeconds", "QPCTime", "msBetweenPresents"])
+        for elapsed, qpc_ticks, interval_ms in rows:
+            writer.writerow(
+                [f"{elapsed / 1000.0:.9f}", qpc_ticks, interval_ms]
+            )
+
+    sample_start_qpc = 13 * qpc_frequency_hz
+    sample_end_qpc = 43 * qpc_frequency_hz
+    analysis = analyze_presentmon_csv(
+        path,
+        trim_seconds=0.0,
+        target_fps=60.0,
+        sample_start_qpc_ticks=sample_start_qpc,
+        sample_end_qpc_ticks=sample_end_qpc,
+        qpc_frequency_hz=qpc_frequency_hz,
+    )
+
+    assert analysis.window_mode == "qpc"
+    assert analysis.qpc_time_column == "QPCTime"
+    assert analysis.sample_start_qpc_ticks == sample_start_qpc
+    assert analysis.sample_end_qpc_ticks == sample_end_qpc
+    assert analysis.sample_start_ms == pytest.approx(13_000.0, abs=1.0)
+    assert analysis.sample_end_ms == pytest.approx(43_000.0, abs=1.0)
+    assert analysis.metrics["max_frame_ms"] == pytest.approx(
+        2.0 * frame_budget_ms
+    )
+    assert analysis.metrics["jank_gt_1_5x_budget_pct"] == pytest.approx(
+        100.0 / analysis.metrics["sample_frames"]
+    )
+    assert analysis.metrics["max_frame_ms"] < 200.0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"sample_start_qpc_ticks": 1},
+        {
+            "sample_start_qpc_ticks": 2,
+            "sample_end_qpc_ticks": 1,
+            "qpc_frequency_hz": 10_000_000,
+        },
+        {
+            "sample_start_qpc_ticks": 1,
+            "sample_end_qpc_ticks": 2,
+            "qpc_frequency_hz": 0,
+        },
+    ],
+)
+def test_presentmon_rejects_incomplete_or_invalid_qpc_windows(
+    kwargs: dict[str, object],
+) -> None:
+    with pytest.raises(PresentMonParseError):
+        analyze_presentmon_csv(PRESENTMON_SAMPLE, trim_seconds=0.0, **kwargs)
+
+
 @pytest.mark.parametrize("target_fps", [0.0, -60.0, float("nan"), float("inf")])
 def test_presentmon_rejects_invalid_target_fps(target_fps: float) -> None:
     with pytest.raises(PresentMonParseError, match="target_fps"):
@@ -1421,7 +1518,7 @@ def test_pc_run_single_round_enforces_etw_gate_and_records_count(
         env={},
     )
     workload = SimpleNamespace(
-        workload_id="S1",
+        workload_id="S2",
         save_entry="none",
         sample_seconds=4.0,
         capture_seconds=10.0,
@@ -1532,3 +1629,299 @@ def test_pc_run_single_round_enforces_etw_gate_and_records_count(
     )
     assert meta["presentmon_lost_etw_events"] == 9
     assert (accepted_run_dir / "summary_metrics.json").is_file()
+
+
+def test_pc_s1_samples_only_30s_after_tti_in_the_same_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as runner
+    from scripts.pc.latency_capture import D2Detection
+
+    clock = [10.0]
+    qpc_frequency_hz = 10_000_000
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        runner.time,
+        "sleep",
+        lambda seconds: clock.__setitem__(
+            0, clock[0] + max(seconds, 0.001)
+        ),
+    )
+    monkeypatch.setattr(
+        runner, "_ensure_no_running_presentmon_sessions", lambda: None
+    )
+    monkeypatch.setattr(
+        runner, "_terminate_process_tree", lambda process, grace: None
+    )
+    monkeypatch.setattr(
+        runner, "_stop_presentmon_session", lambda session: None
+    )
+
+    def write_capture_csv(path: Path) -> None:
+        frame_budget_ms = 1000.0 / 60.0
+        elapsed_ms = 0.0
+        rows: list[tuple[float, int, float]] = []
+        inserted_startup = False
+        inserted_overrun = False
+        while elapsed_ms <= 46_000.0:
+            interval_ms = frame_budget_ms
+            if not inserted_startup and elapsed_ms >= 2_500.0:
+                interval_ms = 200.0
+                inserted_startup = True
+            if not inserted_overrun and elapsed_ms >= 20_000.0:
+                interval_ms = 2.0 * frame_budget_ms
+                inserted_overrun = True
+            qpc_ticks = round(
+                (clock[0] + elapsed_ms / 1000.0)
+                * qpc_frequency_hz
+            )
+            rows.append(
+                (elapsed_ms / 1000.0, qpc_ticks, interval_ms)
+            )
+            elapsed_ms += interval_ms
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(
+                ["TimeInSeconds", "QPCTime", "msBetweenPresents"]
+            )
+            for elapsed_seconds, qpc_ticks, interval_ms in rows:
+                writer.writerow(
+                    [
+                        f"{elapsed_seconds:.9f}",
+                        qpc_ticks,
+                        f"{interval_ms:.9f}",
+                    ]
+                )
+
+    class _FakeProcess:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+            self.returncode: int | None = None
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.returncode = 0
+            return 0
+
+        def terminate(self) -> None:
+            self.returncode = 0
+
+        def kill(self) -> None:
+            self.returncode = -9
+
+    target_process = _FakeProcess(5000)
+    popen_commands: list[list[str]] = []
+
+    def fake_popen(command: object, **kwargs: object) -> _FakeProcess:
+        command_list = [str(part) for part in command]  # type: ignore[union-attr]
+        popen_commands.append(command_list)
+        if "PresentMon" in command_list[0]:
+            output_path = Path(
+                command_list[command_list.index("--output_file") + 1]
+            )
+            write_capture_csv(output_path)
+            output = kwargs["stdout"]
+            os.write(output.fileno(), b"info: capture complete\n")  # type: ignore[union-attr]
+            return _FakeProcess(6000)
+        raise AssertionError("S1 launched a second target process")
+
+    monkeypatch.setattr(runner.subprocess, "Popen", fake_popen)
+
+    session_calls = 0
+
+    class _FakeSession:
+        def __init__(self) -> None:
+            nonlocal session_calls
+            session_calls += 1
+            self.process = target_process
+            self.launch_monotonic_ns = round(clock[0] * 1_000_000_000)
+            self.qpc_frequency_hz = qpc_frequency_hz
+            self.detection = D2Detection(
+                frame_index=120,
+                monotonic_ns=13_900_000_000,
+                mse=0.0,
+                ssim=1.0,
+                qpc_ticks=139_000_000,
+                confirmation_monotonic_ns=14_000_000_000,
+                confirmation_qpc_ticks=140_000_000,
+                qpc_frequency_hz=qpc_frequency_hz,
+            )
+
+        def __enter__(self) -> "_FakeSession":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def check_detection(self) -> D2Detection | None:
+            return self.detection if clock[0] >= 14.0 else None
+
+        def finish_detection(self) -> SimpleNamespace:
+            return SimpleNamespace(
+                kind="cold_start_tti",
+                latency_ms=2_900.0,
+                diagnostics=lambda: {
+                    "kind": "cold_start_tti",
+                    "latency_ms": 2_900.0,
+                },
+            )
+
+        def now_qpc_ticks(self) -> int:
+            return round(clock[0] * qpc_frequency_hz)
+
+    monkeypatch.setattr(
+        runner,
+        "start_cold_start_tti_capture",
+        lambda **kwargs: _FakeSession(),
+    )
+
+    class _FakeSampler:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def prime(self) -> None:
+            return None
+
+        def sample(self, elapsed_seconds: float) -> SimpleNamespace:
+            startup = elapsed_seconds <= 3.0
+            return SimpleNamespace(
+                elapsed_seconds=elapsed_seconds,
+                timestamp_utc="2026-12-22T00:00:00Z",
+                pids=(5000,),
+                private_working_set_mb=700.0 if startup else 500.0,
+                commit_size_mb=720.0 if startup else 520.0,
+                normalized_cpu_pct=2.0,
+            )
+
+    monkeypatch.setattr(runner, "ProcessTreeSampler", _FakeSampler)
+
+    reference = SimpleNamespace(
+        reference_image=tmp_path / "reference.png",
+        roi=None,
+        mse_threshold=100.0,
+        ssim_threshold=0.98,
+    )
+    target = SimpleNamespace(
+        engine_id="test_engine",
+        display_name="Test",
+        engine_version="1",
+        executable_path=tmp_path / "Game.exe",
+        process_name="Game.exe",
+        install_dir=tmp_path,
+        package_path=None,
+        launch_args=(),
+        save_excludes=(),
+        d2_reference_overrides={"S1": reference},
+        env={},
+    )
+    workload = SimpleNamespace(
+        workload_id="S1",
+        save_entry="none",
+        sample_seconds=30.0,
+        capture_seconds=36.0,
+        launch_args=(),
+        prepare_script=None,
+        workload_script=None,
+        d2=SimpleNamespace(
+            kind="cold_start_tti",
+            record_seconds=20.0,
+            consecutive_frames=3,
+        ),
+    )
+    config = SimpleNamespace(
+        source_path=tmp_path / "pc_targets.json",
+        digest="test-digest",
+        presentmon_cli_path=tmp_path / "PresentMon.exe",
+        presentmon_version_pin=None,
+        presentmon_lost_etw_events_limit=0,
+        window_width=1024,
+        window_height=576,
+        window_mode="windowed",
+        targets={},
+        workloads={},
+        vram_counter_path=None,
+    )
+    storage = SimpleNamespace(
+        summary_fields=lambda: {
+            "package_mb": None,
+            "installed_total_mb": None,
+        },
+        files_counted=0,
+        skipped_symlinks=0,
+        excluded_directories=(),
+    )
+    context = SimpleNamespace(
+        presentmon_version="2.6.1",
+        device={
+            "model": "Benchmark Desktop",
+            "soc_or_cpu": "Example CPU",
+            "gpu": "Example GPU",
+            "ram_gb": 16,
+            "os_version": "Windows 11 x64",
+            "webview_version": None,
+            "display_resolution": "1024x576",
+            "refresh_rate_hz": 240,
+            "brightness_pct": 100,
+        },
+        storage=storage,
+    )
+
+    success_root = tmp_path / "raw_success"
+    run_dir, summary = runner._run_single_round(
+        config=config,  # type: ignore[arg-type]
+        target=target,  # type: ignore[arg-type]
+        workload=workload,  # type: ignore[arg-type]
+        round_index=1,
+        output_root=success_root,
+        cache_state="cold",
+        prepare_override=None,
+        workload_override=None,
+        context=context,  # type: ignore[arg-type]
+        target_fps=60.0,
+    )
+
+    assert session_calls == 1
+    assert len(popen_commands) == 1
+    assert "--qpc_time" in popen_commands[0]
+    assert summary["resources"]["ram_or_pss_median_mb"] == pytest.approx(
+        500.0
+    )
+    assert summary["resources"]["ram_or_pss_peak_mb"] == pytest.approx(
+        500.0
+    )
+    pacing = summary["frame_pacing"]
+    assert pacing["max_frame_ms"] == pytest.approx(2.0 * 1000.0 / 60.0)
+    assert pacing["jank_gt_1_5x_budget_pct"] == pytest.approx(
+        100.0 / pacing["sample_frames"]
+    )
+    assert pacing["max_frame_ms"] < 100.0
+
+    meta = json.loads((run_dir / "run_meta.json").read_text(encoding="utf-8"))
+    collection = meta["collection"]
+    assert collection["tti_timestamp"]["monotonic_ns"] == 13_900_000_000
+    assert (
+        collection["sample_start_timestamp"]["monotonic_ns"]
+        == 14_000_000_000
+    )
+    assert collection["sample_end_timestamp"]["monotonic_ns"] == (
+        44_000_000_000
+    )
+    assert collection["steady_state_seconds"] == pytest.approx(30.0)
+    assert collection["presentmon_window_mode"] == "qpc"
+    assert collection["presentmon_trim_seconds"] == 0.0
+
+    with (run_dir / "process_samples.csv").open(
+        encoding="utf-8", newline=""
+    ) as handle:
+        process_rows = list(csv.DictReader(handle))
+    memory_values = [
+        float(row["private_working_set_mb"]) for row in process_rows
+    ]
+    assert any(value == pytest.approx(700.0) for value in memory_values)
+    assert any(value == pytest.approx(500.0) for value in memory_values)
