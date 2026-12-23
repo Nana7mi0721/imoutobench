@@ -70,6 +70,28 @@ python scripts/pc/detect_tti.py --video <VIDEO> --reference <PNG> --kind save_lo
 python scripts/pc/run_pc_bench.py --config configs/pc_targets.json --engine imouto_life_monochrome --workload S1 --rounds 1 --cache-state cold
 ```
 
+正式跑长批次前先执行只读预检（只检查管理员权限、PresentMon CLI 与版本 pin、残留 PresentMon ETW 会话、残留目标游戏进程及同批 `target_fps` 冲突，打印 `PREFLIGHT_OK` 后以退出码 `0` 退出，不启动游戏或采集）：
+
+```powershell
+python scripts/pc/run_pc_bench.py --config configs/pc_targets.json --engine lwsmf --workload S3b --profile fast --target-fps 60 --preflight-only
+```
+
+开发迭代按 `--profile` 分层跑测，不必每次拉满正式全套（60 / 90 / 120 FPS 必须使用各自独立的 `--output-root`）：
+
+```powershell
+python scripts/pc/run_pc_bench.py --config configs/pc_targets.json --engine lwsmf --workload S3b --profile fast --target-fps 60 --output-root raw_data/batches/<batch_id_60fps>
+```
+
+PC 采集关键参数：
+
+- `--profile {probe,fast,release}`：预设单场景轮数（`probe`：`S1/S2/S3a/S3b=1/1/1/1`；`fast`：`3/3/2/2`；`release`：`5/5/3/3`）。仅 `release` 满足正式发布与榜单口径，`probe` / `fast` 仅用于探活与开发回归，并写入 `run_meta.json` 的 `collection.run_profile`。
+- 轮次优先级：`--scenario-rounds <S1=...,S2=...>` > 显式 `--rounds` > `--profile` 预设 > 默认 `3`。未传 `--profile` 时 `--rounds` 行为与旧版完全一致。
+- `--preflight-only`：只跑预检与版本探测，打印 `PREFLIGHT_OK profile=... rounds=... target_fps=... presentmon_version=... output_root=...` 后退出。
+- `--target-fps`：目标帧率档位（默认取配置或 60）。同一 `--output-root` 严禁混入不同 `target_fps` 的 run；聚合器也会校验单 run 声明值、同组 `target_fps` 一致性、批次根 `mode_metadata.json` 一致性，并对稳态 `S2/S3a/S3b` 拦截实测中位 `avg_fps > 1.25 * target_fps` 的矛盾数据。
+- `--focus-loss-min-fps-ratio <0.0~1.0>`：稳态场景（`S2/S3a/S3b`）失焦熔断阈值，默认 `0.80`。实测 `avg_fps` 低于该比值乘 `target_fps` 时，将本轮标记为 `capture_rejected`、不写出 `run_meta.json` / `summary_metrics.json`，移入 `<output_root>/_quarantine/<run_id>/`；设为 `0` 关闭熔断。`S1` 不触发稳态失焦熔断。
+- `--max-focus-loss-retries`：同一 `round_index` 触发失焦熔断后的最大自动重试次数，默认 `1`（须 `>= 0`）。
+- `--max-consecutive-failures`：同一批次允许的最大连续失败轮数，默认 `2`（须 `>= 1`）；达到阈值立即早停并返回 `1`，批次结束时只要存在失败轮次也返回 `1`。
+
 需要抵消跨时段宿主机漂移时，可用 `--engines` 与 `--interleave` 按
 `A-B-B-A` 的轮次顺序运行多引擎组合；`--scenario-rounds` 可按剧本覆盖轮数，
 默认引擎切换冷却为 5 秒。旧版 `--engine ... --rounds ...` 调用保持兼容：

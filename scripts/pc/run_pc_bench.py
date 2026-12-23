@@ -73,6 +73,15 @@ PLATFORM_GROUP = "pc"
 PC_WORKLOADS = frozenset({"S1", "S2", "S3a", "S3b"})
 CACHE_STATES = frozenset({"cold", "warm"})
 EXECUTION_ORDER_INTERLEAVED = "interleaved_abba"
+RUN_PROFILE_ROUNDS: dict[str, dict[str, int]] = {
+    "probe": {"S1": 1, "S2": 1, "S3a": 1, "S3b": 1},
+    "fast": {"S1": 3, "S2": 3, "S3a": 2, "S3b": 2},
+    "release": {"S1": 5, "S2": 5, "S3a": 3, "S3b": 3},
+}
+DEFAULT_ROUNDS = 3
+DEFAULT_FOCUS_LOSS_MIN_FPS_RATIO = 0.80
+DEFAULT_MAX_FOCUS_LOSS_RETRIES = 1
+DEFAULT_MAX_CONSECUTIVE_FAILURES = 2
 DEFAULT_COOLDOWN_SECONDS = 5.0
 MB_DIVISOR = 1024 * 1024
 PRESENTMON_TRIM_PADDING_SECONDS = 3.0
@@ -104,6 +113,21 @@ class PcBenchError(RuntimeError):
 
 class PreflightError(PcBenchError):
     pass
+
+
+class FocusLossError(PcBenchError):
+    """Raised when a steady-state PC run exhibits severe low FPS."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        run_dir: Path | None = None,
+        output_root: Path | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.run_dir = run_dir
+        self.output_root = output_root
 
 
 class MetadataCollectionError(PcBenchError):
@@ -172,6 +196,27 @@ class ProcessTreeSample:
     private_working_set_mb: float
     commit_size_mb: float
     normalized_cpu_pct: float
+
+
+def check_steady_state_focus_loss(
+    workload_id: str,
+    avg_fps: float,
+    target_fps: float,
+    min_fps_ratio: float,
+) -> tuple[bool, float]:
+    if not math.isfinite(target_fps) or target_fps <= 0.0:
+        raise ValueError("target_fps must be finite and > 0")
+    if not math.isfinite(min_fps_ratio) or not 0.0 <= min_fps_ratio <= 1.0:
+        raise ValueError("min_fps_ratio must be finite and within [0, 1]")
+    if not math.isfinite(avg_fps) or avg_fps < 0.0:
+        raise ValueError("avg_fps must be finite and >= 0")
+    expected_min_fps = target_fps * min_fps_ratio
+    is_rejected = (
+        workload_id in {"S2", "S3a", "S3b"}
+        and min_fps_ratio > 0.0
+        and avg_fps < expected_min_fps
+    )
+    return is_rejected, expected_min_fps
 
 
 def _resolve_config_path(base_dir: Path, value: str) -> Path:
@@ -532,6 +577,162 @@ def check_runtime_preconditions(
         raise PreflightError(
             f"target executable not found: {executable_path}"
         )
+
+
+def find_running_target_processes(
+    process_names: Sequence[str],
+) -> list[tuple[int, str]]:
+    normalized_names = {
+        name.strip().casefold()
+        for name in process_names
+        if isinstance(name, str) and name.strip()
+    }
+    if not normalized_names:
+        return []
+
+    matches: list[tuple[int, str]] = []
+    for process in psutil.process_iter(["pid", "name"]):
+        try:
+            info = process.info
+            name = info.get("name")
+            pid = info.get("pid")
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+        if (
+            isinstance(name, str)
+            and name.casefold() in normalized_names
+            and isinstance(pid, int)
+        ):
+            matches.append((pid, name))
+    matches.sort(key=lambda item: (item[1].casefold(), item[0]))
+    if matches:
+        details = ", ".join(f"PID {pid} ({name})" for pid, name in matches)
+        raise PreflightError(
+            "residual target process(es) already running: " + details
+        )
+    return []
+
+
+def _is_ignored_preflight_subtree(relative_parent_parts: Sequence[str]) -> bool:
+    return any(
+        part.startswith("_quarantine") or part.startswith("_task_state")
+        for part in relative_parent_parts
+    )
+
+
+def _parse_declared_target_fps(
+    value: Any,
+    *,
+    path: Path,
+    field_name: str,
+) -> float | None:
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or float(value) <= 0.0
+    ):
+        raise PreflightError(
+            f"invalid {field_name} in {path}: expected a finite number > 0"
+        )
+    return float(value)
+
+
+def _existing_run_declared_target_fps(
+    meta_path: Path,
+    meta: Mapping[str, Any],
+) -> float | None:
+    collection = meta.get("collection")
+    meta_fps: float | None = None
+    if isinstance(collection, Mapping):
+        meta_fps = _parse_declared_target_fps(
+            collection.get("presentmon_target_fps"),
+            path=meta_path,
+            field_name="collection.presentmon_target_fps",
+        )
+    if meta_fps is not None:
+        return meta_fps
+
+    summary_path = meta_path.parent / "summary_metrics.json"
+    if not summary_path.is_file():
+        return None
+    try:
+        with summary_path.open("r", encoding="utf-8-sig") as handle:
+            summary = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PreflightError(
+            f"cannot parse existing summary while checking target FPS: "
+            f"{summary_path}: {exc}"
+        ) from exc
+    if not isinstance(summary, Mapping):
+        raise PreflightError(
+            f"existing summary is not a JSON object: {summary_path}"
+        )
+    frame_pacing = summary.get("frame_pacing")
+    if not isinstance(frame_pacing, Mapping):
+        return None
+    return _parse_declared_target_fps(
+        frame_pacing.get("target_fps"),
+        path=summary_path,
+        field_name="frame_pacing.target_fps",
+    )
+
+
+def check_batch_target_fps_consistency(
+    output_root: Path,
+    *,
+    target_fps: float,
+    engine_ids: Sequence[str] | None = None,
+) -> None:
+    if not math.isfinite(target_fps) or target_fps <= 0.0:
+        raise ValueError("target_fps must be finite and > 0")
+    root = output_root.resolve()
+    if not root.exists():
+        return
+    if not root.is_dir():
+        raise PreflightError(f"output_root is not a directory: {root}")
+
+    allowed_engines = set(engine_ids) if engine_ids is not None else None
+    for meta_path in sorted(
+        root.rglob("run_meta.json"),
+        key=lambda path: str(path).casefold(),
+    ):
+        relative_parent_parts = meta_path.relative_to(root).parts[:-1]
+        if _is_ignored_preflight_subtree(relative_parent_parts):
+            continue
+        try:
+            with meta_path.open("r", encoding="utf-8-sig") as handle:
+                meta = json.load(handle)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise PreflightError(
+                f"cannot parse existing run_meta.json: {meta_path}: {exc}; "
+                "remove or quarantine the damaged run before continuing"
+            ) from exc
+        if not isinstance(meta, Mapping):
+            raise PreflightError(
+                f"existing run_meta.json is not a JSON object: {meta_path}"
+            )
+        if meta.get("platform_group") not in (None, PLATFORM_GROUP):
+            continue
+        engine_id = meta.get("engine_id")
+        if (
+            allowed_engines is not None
+            and isinstance(engine_id, str)
+            and engine_id not in allowed_engines
+        ):
+            continue
+        existing_fps = _existing_run_declared_target_fps(meta_path, meta)
+        if existing_fps is None:
+            continue
+        if abs(existing_fps - target_fps) > 1e-6:
+            run_id = str(meta.get("run_id") or meta_path.parent.name)
+            raise PreflightError(
+                f"output_root contains target_fps={existing_fps:g} in run "
+                f"{run_id!r}, conflicting with requested target_fps="
+                f"{target_fps:g}; choose a different --output-root"
+            )
 
 
 def _run_powershell_json(script: str, timeout_seconds: float = 20.0) -> Any:
@@ -1111,6 +1312,18 @@ def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
         encoding="utf-8",
     )
     temporary.replace(path)
+
+
+def _quarantine_run_dir(run_dir: Path, output_root: Path) -> Path:
+    quarantine_root = output_root / "_quarantine"
+    quarantine_root.mkdir(parents=True, exist_ok=True)
+    candidate = quarantine_root / run_dir.name
+    suffix = 1
+    while candidate.exists():
+        candidate = quarantine_root / f"{run_dir.name}_{suffix}"
+        suffix += 1
+    shutil.move(str(run_dir), str(candidate))
+    return candidate
 
 
 def _utc_timestamp() -> str:
@@ -2173,7 +2386,7 @@ def _ensure_no_running_presentmon_sessions() -> None:
     if not sessions:
         return
     names = ", ".join(sessions)
-    raise PcBenchError(
+    raise PreflightError(
         "stale PresentMon ETW session(s) detected; stop them from an elevated "
         "terminal with `logman stop <name> -ets` before running: "
         f"{names}"
@@ -2351,7 +2564,47 @@ def _position_target_window(process: subprocess.Popen[Any]) -> None:
         ) from exc
 
 
-def _run_single_round(
+def _reject_steady_state_if_focus_loss(
+    *,
+    run_dir: Path,
+    output_root: Path,
+    capture_checkpoint: Mapping[str, Any],
+    workload_id: str,
+    presentmon_metrics: Mapping[str, Any],
+    target_fps: float,
+    min_fps_ratio: float,
+) -> None:
+    observed_avg_fps = float(presentmon_metrics["avg_fps"])
+    is_rejected, expected_min_fps = check_steady_state_focus_loss(
+        workload_id,
+        observed_avg_fps,
+        target_fps,
+        min_fps_ratio,
+    )
+    if not is_rejected:
+        return
+    _update_capture_checkpoint(
+        run_dir,
+        capture_checkpoint,
+        state="capture_rejected",
+        rejection_reason="focus_loss_or_low_fps",
+        observed_avg_fps=observed_avg_fps,
+        target_fps=target_fps,
+        expected_min_fps=expected_min_fps,
+        min_fps_ratio=min_fps_ratio,
+    )
+    raise FocusLossError(
+        "steady-state capture rejected: "
+        f"avg_fps={observed_avg_fps:.3f} is below "
+        f"expected_min_fps={expected_min_fps:.3f} "
+        f"(target_fps={target_fps:g}, "
+        f"min_fps_ratio={min_fps_ratio:g})",
+        run_dir=run_dir,
+        output_root=output_root,
+    )
+
+
+def _run_single_round_inner(
     config: PcBenchConfig,
     target: PcTarget,
     workload: PcWorkload,
@@ -2363,6 +2616,8 @@ def _run_single_round(
     context: RuntimeContext,
     target_fps: float = DEFAULT_TARGET_FPS,
     execution_order: str | None = None,
+    run_profile: str | None = None,
+    focus_loss_min_fps_ratio: float = DEFAULT_FOCUS_LOSS_MIN_FPS_RATIO,
 ) -> tuple[Path, dict[str, Any]]:
     _ensure_no_running_presentmon_sessions()
     timestamp = datetime.now(timezone.utc).replace(microsecond=0)
@@ -2926,6 +3181,15 @@ def _run_single_round(
                     "capture analysis result run_id does not match the run"
                 )
             presentmon_metrics = dict(analysis_result["frame_pacing"])
+            _reject_steady_state_if_focus_loss(
+                run_dir=run_dir,
+                output_root=output_root,
+                capture_checkpoint=capture_checkpoint,
+                workload_id=workload.workload_id,
+                presentmon_metrics=presentmon_metrics,
+                target_fps=target_fps,
+                min_fps_ratio=focus_loss_min_fps_ratio,
+            )
             resources = dict(analysis_result["resources"])
             resource_diagnostics = dict(
                 analysis_result["resource_diagnostics"]
@@ -3050,6 +3314,8 @@ def _run_single_round(
             }
             if execution_order is not None:
                 meta["execution_order"] = execution_order
+            if run_profile is not None:
+                meta["collection"]["run_profile"] = run_profile
             validate_run_meta(meta)
             validate_summary_metrics(summary)
             _write_json_atomic(run_dir / "run_meta.json", meta)
@@ -3106,6 +3372,58 @@ def _run_single_round(
                     pass
             if presentmon_process is not None:
                 _stop_presentmon_session(session_name)
+
+
+def _run_single_round(
+    config: PcBenchConfig,
+    target: PcTarget,
+    workload: PcWorkload,
+    round_index: int,
+    output_root: Path,
+    cache_state: str,
+    prepare_override: Path | None,
+    workload_override: Path | None,
+    context: RuntimeContext,
+    target_fps: float = DEFAULT_TARGET_FPS,
+    execution_order: str | None = None,
+    run_profile: str | None = None,
+    focus_loss_min_fps_ratio: float = DEFAULT_FOCUS_LOSS_MIN_FPS_RATIO,
+) -> tuple[Path, dict[str, Any]]:
+    try:
+        return _run_single_round_inner(
+            config=config,
+            target=target,
+            workload=workload,
+            round_index=round_index,
+            output_root=output_root,
+            cache_state=cache_state,
+            prepare_override=prepare_override,
+            workload_override=workload_override,
+            context=context,
+            target_fps=target_fps,
+            execution_order=execution_order,
+            run_profile=run_profile,
+            focus_loss_min_fps_ratio=focus_loss_min_fps_ratio,
+        )
+    except FocusLossError as exc:
+        if exc.run_dir is None or exc.output_root is None:
+            raise
+        try:
+            quarantine_dir = _quarantine_run_dir(
+                exc.run_dir,
+                exc.output_root,
+            )
+        except (OSError, shutil.Error) as quarantine_exc:
+            raise FocusLossError(
+                f"{exc}; quarantine failed: {quarantine_exc}",
+                run_dir=exc.run_dir,
+                output_root=exc.output_root,
+            ) from exc
+        raise FocusLossError(
+            f"{exc}; quarantined to {quarantine_dir}",
+            run_dir=exc.run_dir,
+            output_root=exc.output_root,
+        ) from exc
 
 
 def parse_engine_list(raw: str) -> tuple[str, ...]:
@@ -3170,23 +3488,42 @@ def parse_scenario_rounds(
 
 def resolve_round_count(
     workload_id: str,
-    default_rounds: int,
+    default_rounds: int | None,
     scenario_rounds: Mapping[str, int] | None,
+    run_profile: str | None = None,
 ) -> int:
-    if default_rounds < 1:
-        raise ValueError("--rounds must be >= 1")
-    if scenario_rounds is None:
+    if scenario_rounds is not None:
+        override = scenario_rounds.get(workload_id)
+        if override is not None:
+            if (
+                isinstance(override, bool)
+                or not isinstance(override, int)
+                or override < 1
+            ):
+                raise ValueError(
+                    f"rounds for scenario {workload_id!r} must be >= 1"
+                )
+            return override
+    if default_rounds is not None:
+        if (
+            isinstance(default_rounds, bool)
+            or not isinstance(default_rounds, int)
+            or default_rounds < 1
+        ):
+            raise ValueError("--rounds must be >= 1")
         return default_rounds
-    override = scenario_rounds.get(workload_id)
-    if override is None:
-        return default_rounds
-    if (
-        isinstance(override, bool)
-        or not isinstance(override, int)
-        or override < 1
-    ):
-        raise ValueError(f"rounds for scenario {workload_id!r} must be >= 1")
-    return override
+    if run_profile is not None:
+        profile_rounds = RUN_PROFILE_ROUNDS.get(run_profile)
+        if profile_rounds is None:
+            raise ValueError(f"unknown run profile {run_profile!r}")
+        rounds = profile_rounds.get(workload_id)
+        if rounds is None:
+            raise ValueError(
+                f"run profile {run_profile!r} has no rounds for "
+                f"workload {workload_id!r}"
+            )
+        return rounds
+    return DEFAULT_ROUNDS
 
 
 def build_run_schedule(
@@ -3320,10 +3657,22 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="Benchmark workload ID.",
     )
     parser.add_argument(
+        "--profile",
+        choices=("probe", "fast", "release"),
+        default=None,
+        help=(
+            "Round preset for the selected workload. Explicit --rounds and "
+            "--scenario-rounds take precedence."
+        ),
+    )
+    parser.add_argument(
         "--rounds",
         type=int,
-        default=3,
-        help="Number of independent rounds to capture.",
+        default=None,
+        help=(
+            "Number of independent rounds to capture (default: 3 when "
+            "--profile is omitted)."
+        ),
     )
     parser.add_argument(
         "--scenario-rounds",
@@ -3367,6 +3716,32 @@ def build_argument_parser() -> argparse.ArgumentParser:
             "optional root config target_fps, defaulting to 60."
         ),
     )
+    parser.add_argument(
+        "--preflight-only",
+        action="store_true",
+        help="Run environment checks and print PREFLIGHT_OK without launching targets.",
+    )
+    parser.add_argument(
+        "--focus-loss-min-fps-ratio",
+        type=float,
+        default=DEFAULT_FOCUS_LOSS_MIN_FPS_RATIO,
+        help=(
+            "Minimum avg_fps/target_fps ratio for steady-state workloads; "
+            "0 disables the guard."
+        ),
+    )
+    parser.add_argument(
+        "--max-focus-loss-retries",
+        type=int,
+        default=DEFAULT_MAX_FOCUS_LOSS_RETRIES,
+        help="Maximum same-round retries after a focus-loss rejection.",
+    )
+    parser.add_argument(
+        "--max-consecutive-failures",
+        type=int,
+        default=DEFAULT_MAX_CONSECUTIVE_FAILURES,
+        help="Abort the batch after this many consecutive failed runs.",
+    )
     return parser
 
 
@@ -3379,7 +3754,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if raw_argv and raw_argv[0] == "--analysis-worker":
         return _analysis_worker_main(raw_argv[1:])
     args = parse_args(raw_argv)
-    if args.rounds < 1:
+    if args.rounds is not None and args.rounds < 1:
         print("run_pc_bench failed: --rounds must be >= 1", file=sys.stderr)
         return 2
     if not math.isfinite(args.cooldown_sec) or args.cooldown_sec < 0.0:
@@ -3394,6 +3769,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if (
+        not math.isfinite(args.focus_loss_min_fps_ratio)
+        or not 0.0 <= args.focus_loss_min_fps_ratio <= 1.0
+    ):
+        print(
+            "run_pc_bench failed: --focus-loss-min-fps-ratio must be "
+            "finite and within [0, 1]",
+            file=sys.stderr,
+        )
+        return 2
+    if args.max_focus_loss_retries < 0:
+        print(
+            "run_pc_bench failed: --max-focus-loss-retries must be >= 0",
+            file=sys.stderr,
+        )
+        return 2
+    if args.max_consecutive_failures < 1:
+        print(
+            "run_pc_bench failed: --max-consecutive-failures must be >= 1",
+            file=sys.stderr,
+        )
+        return 2
     engine_ids = args.engines if args.engines is not None else (args.engine,)
     if args.interleave and len(engine_ids) < 2:
         print(
@@ -3402,6 +3799,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+
     try:
         config = load_pc_config(args.config)
         for engine_id in engine_ids:
@@ -3425,7 +3823,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         workload = config.workloads[args.workload]
         rounds = resolve_round_count(
-            workload.workload_id, args.rounds, scenario_rounds
+            workload.workload_id,
+            args.rounds,
+            scenario_rounds,
+            run_profile=args.profile,
         )
         target_fps = resolve_target_fps(
             args.target_fps,
@@ -3444,6 +3845,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         prepare_script, workload_script = _ensure_scripts_for_workload(
             workload, prepare_override, workload_override
         )
+        output_root = Path(args.output_root).resolve()
         for engine_id in engine_ids:
             target = config.targets[engine_id]
             check_runtime_preconditions(
@@ -3461,6 +3863,41 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{config.presentmon_version_pin!r}, detected "
                 f"{presentmon_version!r}"
             )
+        _ensure_no_running_presentmon_sessions()
+        target_process_names = [
+            str(
+                getattr(
+                    config.targets[engine_id],
+                    "process_name",
+                    config.targets[engine_id].executable_path.name,
+                )
+            )
+            for engine_id in engine_ids
+        ]
+        find_running_target_processes(target_process_names)
+        check_batch_target_fps_consistency(
+            output_root,
+            target_fps=target_fps,
+            engine_ids=engine_ids,
+        )
+    except KeyboardInterrupt:
+        print("run_pc_bench interrupted", file=sys.stderr)
+        return 130
+    except (OSError, ValueError, PcBenchError, SchemaValidationError) as exc:
+        print(f"run_pc_bench failed: {exc}", file=sys.stderr)
+        return 1
+
+    if args.preflight_only:
+        profile_label = args.profile if args.profile is not None else "none"
+        print(
+            f"PREFLIGHT_OK profile={profile_label} rounds={rounds} "
+            f"target_fps={target_fps:g} "
+            f"presentmon_version={presentmon_version} "
+            f"output_root={output_root}"
+        )
+        return 0
+
+    try:
         engine_storage = {
             engine_id: probe_storage(
                 package_path=config.targets[engine_id].package_path,
@@ -3488,50 +3925,137 @@ def main(argv: Sequence[str] | None = None) -> int:
             EXECUTION_ORDER_INTERLEAVED if args.interleave else None
         )
         multi_engine = len(engine_ids) > 1
-        output_root = Path(args.output_root).resolve()
         output_root.mkdir(parents=True, exist_ok=True)
-        for run_position, (round_index, engine_id) in enumerate(schedule):
-            target = config.targets[engine_id]
-            run_dir, summary = _run_single_round(
-                config=config,
-                target=target,
-                workload=workload,
-                round_index=round_index,
-                output_root=output_root,
-                cache_state=args.cache_state,
-                prepare_override=prepare_script,
-                workload_override=workload_script,
-                context=contexts[engine_id],
-                target_fps=target_fps,
-                execution_order=execution_order,
-            )
-            frame = summary["frame_pacing"]
-            print(
-                f"OK {run_dir} | frames={frame['sample_frames']} "
-                f"avg_fps={frame['avg_fps']:.2f}"
-            )
-            if (
-                multi_engine
-                and run_position + 1 < len(schedule)
-                and args.cooldown_sec > 0.0
-            ):
-                time.sleep(args.cooldown_sec)
+    except KeyboardInterrupt:
+        print("run_pc_bench interrupted", file=sys.stderr)
+        return 130
     except (
         OSError,
         ValueError,
         PcBenchError,
-        PreflightError,
-        MetadataCollectionError,
-        VramProbeError,
-        PresentMonParseError,
         StorageProbeError,
         SchemaValidationError,
     ) as exc:
         print(f"run_pc_bench failed: {exc}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
-        print("run_pc_bench interrupted", file=sys.stderr)
-        return 130
+
+    succeeded_runs = 0
+    failed_runs = 0
+    isolated_runs = 0
+    consecutive_failures = 0
+    for run_position, (round_index, engine_id) in enumerate(schedule):
+        target = config.targets[engine_id]
+        runtime_error: Exception | None = None
+        focus_retry = 0
+        while True:
+            try:
+                run_dir, summary = _run_single_round(
+                    config=config,
+                    target=target,
+                    workload=workload,
+                    round_index=round_index,
+                    output_root=output_root,
+                    cache_state=args.cache_state,
+                    prepare_override=prepare_script,
+                    workload_override=workload_script,
+                    context=contexts[engine_id],
+                    target_fps=target_fps,
+                    execution_order=execution_order,
+                    run_profile=args.profile,
+                    focus_loss_min_fps_ratio=(
+                        args.focus_loss_min_fps_ratio
+                    ),
+                )
+            except FocusLossError as exc:
+                isolated_runs += 1
+                if focus_retry < args.max_focus_loss_retries:
+                    focus_retry += 1
+                    print(
+                        "run_pc_bench warning: "
+                        f"{exc}; retrying same round "
+                        f"{focus_retry}/{args.max_focus_loss_retries}",
+                        file=sys.stderr,
+                    )
+                    retry_delay = min(args.cooldown_sec, 5.0)
+                    if retry_delay > 0.0:
+                        try:
+                            time.sleep(retry_delay)
+                        except KeyboardInterrupt:
+                            print(
+                                "run_pc_bench interrupted",
+                                file=sys.stderr,
+                            )
+                            return 130
+                    continue
+                runtime_error = exc
+                break
+            except PreflightError as exc:
+                print(f"run_pc_bench failed: {exc}", file=sys.stderr)
+                return 1
+            except SchemaValidationError as exc:
+                print(f"run_pc_bench failed: {exc}", file=sys.stderr)
+                return 1
+            except (
+                PcBenchError,
+                PresentMonParseError,
+                VramProbeError,
+                OSError,
+                ValueError,
+            ) as exc:
+                runtime_error = exc
+                break
+            except KeyboardInterrupt:
+                print("run_pc_bench interrupted", file=sys.stderr)
+                return 130
+            else:
+                consecutive_failures = 0
+                succeeded_runs += 1
+                frame = summary["frame_pacing"]
+                print(
+                    f"OK {run_dir} | frames={frame['sample_frames']} "
+                    f"avg_fps={frame['avg_fps']:.2f}"
+                )
+                break
+
+        if runtime_error is not None:
+            failed_runs += 1
+            consecutive_failures += 1
+            print(
+                f"run_pc_bench failed: {runtime_error} "
+                f"({consecutive_failures}/"
+                f"{args.max_consecutive_failures})",
+                file=sys.stderr,
+            )
+            if consecutive_failures >= args.max_consecutive_failures:
+                remaining_runs = len(schedule) - (run_position + 1)
+                print(
+                    "run_pc_bench early stop: "
+                    f"completed={succeeded_runs} failed={failed_runs} "
+                    f"isolated={isolated_runs} "
+                    f"remaining={remaining_runs}",
+                    file=sys.stderr,
+                )
+                return 1
+
+        if (
+            multi_engine
+            and run_position + 1 < len(schedule)
+            and args.cooldown_sec > 0.0
+        ):
+            try:
+                time.sleep(args.cooldown_sec)
+            except KeyboardInterrupt:
+                print("run_pc_bench interrupted", file=sys.stderr)
+                return 130
+
+    if failed_runs > 0:
+        print(
+            "run_pc_bench failed: batch completed with failures "
+            f"(completed={succeeded_runs} failed={failed_runs} "
+            f"isolated={isolated_runs})",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

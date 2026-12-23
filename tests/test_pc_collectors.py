@@ -26,6 +26,7 @@ from scripts.pc.run_pc_bench import (
     PRESENTMON_STARTUP_WAIT_SECONDS,
     PRESENTMON_TIMED_STOP_MARGIN_SECONDS,
     PC_WORKLOADS,
+    FocusLossError,
     PcBenchError,
     PcTarget,
     PreflightError,
@@ -1749,12 +1750,560 @@ def test_pc_run_single_round_enforces_etw_gate_and_records_count(
         prepare_override=None,
         workload_override=None,
         context=context,  # type: ignore[arg-type]
+        run_profile="fast",
     )
     meta = json.loads(
         (accepted_run_dir / "run_meta.json").read_text(encoding="utf-8")
     )
     assert meta["presentmon_lost_etw_events"] == 9
+    assert meta["collection"]["run_profile"] == "fast"
     assert (accepted_run_dir / "summary_metrics.json").is_file()
+
+
+def test_pc_profile_round_resolution_priority_and_cli_validation() -> None:
+    import scripts.pc.run_pc_bench as runner
+
+    default_args = parse_args(["--engine", "A", "--workload", "S1"])
+    assert default_args.rounds is None
+    assert default_args.profile is None
+    assert runner.resolve_round_count("S1", None, None) == 3
+
+    for profile, expected in runner.RUN_PROFILE_ROUNDS.items():
+        for workload_id, rounds in expected.items():
+            assert (
+                runner.resolve_round_count(
+                    workload_id,
+                    None,
+                    None,
+                    run_profile=profile,
+                )
+                == rounds
+            )
+
+    assert (
+        runner.resolve_round_count(
+            "S1",
+            2,
+            None,
+            run_profile="release",
+        )
+        == 2
+    )
+    assert (
+        runner.resolve_round_count(
+            "S1",
+            2,
+            {"S1": 4},
+            run_profile="release",
+        )
+        == 4
+    )
+
+    invalid_suffixes = (
+        ["--rounds", "0"],
+        ["--max-consecutive-failures", "0"],
+        ["--max-focus-loss-retries", "-1"],
+        ["--focus-loss-min-fps-ratio", "1.5"],
+        ["--focus-loss-min-fps-ratio", "nan"],
+    )
+    for suffix in invalid_suffixes:
+        assert (
+            runner.main(
+                [
+                    "--engine",
+                    "A",
+                    "--workload",
+                    "S1",
+                    *suffix,
+                ]
+            )
+            == 2
+        )
+
+
+def _install_pc_main_mocks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    single_round,
+    *,
+    metadata_allowed: bool = True,
+):
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as runner
+
+    events = {
+        "etw": 0,
+        "processes": 0,
+        "fps": 0,
+        "metadata": 0,
+    }
+    target = SimpleNamespace(
+        engine_id="A",
+        process_name="Game.exe",
+        executable_path=tmp_path / "Game.exe",
+        package_path=None,
+        install_dir=tmp_path,
+        save_excludes=(),
+    )
+    workloads = {
+        workload_id: SimpleNamespace(workload_id=workload_id)
+        for workload_id in PC_WORKLOADS
+    }
+    config = SimpleNamespace(
+        targets={"A": target},
+        workloads=workloads,
+        presentmon_cli_path=tmp_path / "PresentMon.exe",
+        presentmon_version_pin=None,
+        target_fps=None,
+    )
+
+    monkeypatch.setattr(runner, "load_pc_config", lambda _: config)
+    monkeypatch.setattr(
+        runner,
+        "_ensure_scripts_for_workload",
+        lambda *args, **kwargs: (None, None),
+    )
+    monkeypatch.setattr(
+        runner,
+        "check_runtime_preconditions",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        runner,
+        "detect_presentmon_version",
+        lambda *args: "2.6.1",
+    )
+    monkeypatch.setattr(
+        runner,
+        "_ensure_no_running_presentmon_sessions",
+        lambda: events.__setitem__("etw", events["etw"] + 1),
+    )
+    monkeypatch.setattr(
+        runner,
+        "find_running_target_processes",
+        lambda names: (
+            events.__setitem__("processes", events["processes"] + 1)
+            or []
+        ),
+    )
+    monkeypatch.setattr(
+        runner,
+        "check_batch_target_fps_consistency",
+        lambda *args, **kwargs: events.__setitem__(
+            "fps",
+            events["fps"] + 1,
+        ),
+    )
+    if metadata_allowed:
+        def fake_probe_storage(**kwargs: object):
+            events["metadata"] += 1
+            return SimpleNamespace(summary_fields=lambda: {})
+
+        def fake_collect_metadata(*args: object) -> dict[str, object]:
+            events["metadata"] += 1
+            return {"model": "test"}
+
+        monkeypatch.setattr(runner, "probe_storage", fake_probe_storage)
+        monkeypatch.setattr(
+            runner,
+            "collect_pc_metadata",
+            fake_collect_metadata,
+        )
+    else:
+        monkeypatch.setattr(
+            runner,
+            "probe_storage",
+            lambda **kwargs: (_ for _ in ()).throw(
+                AssertionError("probe_storage must not run preflight-only")
+            ),
+        )
+        monkeypatch.setattr(
+            runner,
+            "collect_pc_metadata",
+            lambda *args: (_ for _ in ()).throw(
+                AssertionError("metadata must not run preflight-only")
+            ),
+        )
+    monkeypatch.setattr(runner, "_run_single_round", single_round)
+    common = [
+        "--config",
+        str(tmp_path / "pc_targets.json"),
+        "--engine",
+        "A",
+        "--output-root",
+        str(tmp_path / "raw"),
+    ]
+    return runner, events, common
+
+
+def test_pc_preflight_only_prints_structured_result_without_launching(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def forbidden_round(**kwargs: object):
+        raise AssertionError("preflight-only must not run a capture")
+
+    runner, events, common = _install_pc_main_mocks(
+        monkeypatch,
+        tmp_path,
+        forbidden_round,
+        metadata_allowed=False,
+    )
+    assert (
+        runner.main(
+            common
+            + [
+                "--workload",
+                "S2",
+                "--profile",
+                "fast",
+                "--preflight-only",
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert "PREFLIGHT_OK" in output
+    assert "profile=fast" in output
+    assert "rounds=3" in output
+    assert "target_fps=60" in output
+    assert "presentmon_version=2.6.1" in output
+    assert events == {
+        "etw": 1,
+        "processes": 1,
+        "fps": 1,
+        "metadata": 0,
+    }
+    assert not (tmp_path / "raw").exists()
+
+
+def test_pc_preflight_blocks_stale_presentmon_before_first_round(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def forbidden_round(**kwargs: object):
+        calls.append(kwargs)
+        raise AssertionError("residual ETW session must block the batch")
+
+    runner, _events, common = _install_pc_main_mocks(
+        monkeypatch,
+        tmp_path,
+        forbidden_round,
+    )
+
+    def stale_session() -> None:
+        raise runner.PreflightError("stale PresentMon ETW session")
+
+    monkeypatch.setattr(
+        runner,
+        "_ensure_no_running_presentmon_sessions",
+        stale_session,
+    )
+    assert runner.main(common + ["--workload", "S1", "--rounds", "1"]) == 1
+    assert calls == []
+
+
+def test_find_running_target_processes_is_case_insensitive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as runner
+
+    processes = [
+        SimpleNamespace(info={"pid": 42, "name": "Game.EXE"}),
+        SimpleNamespace(info={"pid": 43, "name": "Other.exe"}),
+    ]
+    monkeypatch.setattr(
+        runner.psutil,
+        "process_iter",
+        lambda attrs: iter(processes),
+    )
+    with pytest.raises(
+        runner.PreflightError,
+        match=r"PID 42 \(Game\.EXE\)",
+    ):
+        runner.find_running_target_processes(("game.exe",))
+
+
+def test_check_batch_target_fps_consistency_blocks_conflicts_and_ignores_quarantine(
+    tmp_path: Path,
+) -> None:
+    import scripts.pc.run_pc_bench as runner
+
+    output_root = tmp_path / "batch"
+    runner.check_batch_target_fps_consistency(
+        output_root,
+        target_fps=60.0,
+    )
+    run60 = output_root / "run60"
+    run60.mkdir(parents=True)
+    (run60 / "run_meta.json").write_text(
+        json.dumps(
+            {
+                "run_id": "run60",
+                "platform_group": "pc",
+                "engine_id": "A",
+                "collection": {"presentmon_target_fps": 60.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    runner.check_batch_target_fps_consistency(
+        output_root,
+        target_fps=60.0,
+    )
+    with pytest.raises(runner.PreflightError, match="run60"):
+        runner.check_batch_target_fps_consistency(
+            output_root,
+            target_fps=120.0,
+        )
+
+    quarantined = output_root / "_quarantine" / "run120"
+    quarantined.mkdir(parents=True)
+    (quarantined / "run_meta.json").write_text(
+        json.dumps(
+            {
+                "run_id": "run120",
+                "platform_group": "pc",
+                "engine_id": "A",
+                "collection": {"presentmon_target_fps": 120.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    runner.check_batch_target_fps_consistency(
+        output_root,
+        target_fps=60.0,
+    )
+
+
+def test_steady_state_focus_loss_threshold_and_nonsteady_bypass() -> None:
+    import scripts.pc.run_pc_bench as runner
+
+    rejected, expected = runner.check_steady_state_focus_loss(
+        "S3b",
+        10.0,
+        120.0,
+        0.80,
+    )
+    assert rejected is True
+    assert expected == pytest.approx(96.0)
+    assert runner.check_steady_state_focus_loss(
+        "S1",
+        10.0,
+        120.0,
+        0.80,
+    )[0] is False
+    assert runner.check_steady_state_focus_loss(
+        "S3b",
+        10.0,
+        120.0,
+        0.0,
+    )[0] is False
+
+
+def test_focus_loss_rejection_quarantines_run_without_scorable_outputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as runner
+
+    output_root = tmp_path / "raw"
+
+    def fake_inner(**kwargs: object):
+        run_dir = kwargs["output_root"] / "bad_run"
+        run_dir.mkdir(parents=True)
+        checkpoint = {
+            "schema_version": 1,
+            "run_id": "bad_run",
+            "state": "capture_complete",
+        }
+        runner._write_json_atomic(
+            run_dir / "capture_state.json",
+            checkpoint,
+        )
+        runner._reject_steady_state_if_focus_loss(
+            run_dir=run_dir,
+            output_root=kwargs["output_root"],
+            capture_checkpoint=checkpoint,
+            workload_id="S3b",
+            presentmon_metrics={"avg_fps": 10.0},
+            target_fps=120.0,
+            min_fps_ratio=0.80,
+        )
+
+    monkeypatch.setattr(runner, "_run_single_round_inner", fake_inner)
+    with pytest.raises(
+        runner.FocusLossError,
+        match=r"avg_fps=10\.000.*quarantined to",
+    ):
+        runner._run_single_round(
+            config=SimpleNamespace(),
+            target=SimpleNamespace(),
+            workload=SimpleNamespace(workload_id="S3b"),
+            round_index=1,
+            output_root=output_root,
+            cache_state="warm",
+            prepare_override=None,
+            workload_override=None,
+            context=SimpleNamespace(),
+            target_fps=120.0,
+            focus_loss_min_fps_ratio=0.80,
+        )
+
+    quarantined = output_root / "_quarantine" / "bad_run"
+    assert not (output_root / "bad_run").exists()
+    assert quarantined.is_dir()
+    state = json.loads(
+        (quarantined / "capture_state.json").read_text(encoding="utf-8")
+    )
+    assert state["state"] == "capture_rejected"
+    assert state["rejection_reason"] == "focus_loss_or_low_fps"
+    assert state["observed_avg_fps"] == pytest.approx(10.0)
+    assert state["target_fps"] == pytest.approx(120.0)
+    assert state["expected_min_fps"] == pytest.approx(96.0)
+    assert not (quarantined / "run_meta.json").exists()
+    assert not (quarantined / "summary_metrics.json").exists()
+
+
+def test_pc_main_retries_focus_loss_same_round_and_reports_success(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+
+    def single_round(**kwargs: object):
+        calls.append(int(kwargs["round_index"]))
+        output_root = kwargs["output_root"]
+        if len(calls) == 1:
+            quarantined = output_root / "_quarantine" / "bad_run"
+            quarantined.mkdir(parents=True)
+            (quarantined / "capture_state.json").write_text(
+                json.dumps({"state": "capture_rejected"}),
+                encoding="utf-8",
+            )
+            raise FocusLossError(
+                "avg_fps=10 expected_min_fps=96",
+                run_dir=quarantined,
+                output_root=output_root,
+            )
+        valid_run = output_root / "valid_run"
+        valid_run.mkdir(parents=True)
+        return (
+            valid_run,
+            {"frame_pacing": {"sample_frames": 10, "avg_fps": 60.0}},
+        )
+
+    runner, _events, common = _install_pc_main_mocks(
+        monkeypatch,
+        tmp_path,
+        single_round,
+    )
+    assert (
+        runner.main(
+            common
+            + [
+                "--workload",
+                "S3b",
+                "--rounds",
+                "1",
+                "--max-focus-loss-retries",
+                "1",
+                "--cooldown-sec",
+                "0",
+            ]
+        )
+        == 0
+    )
+    output_root = tmp_path / "raw"
+    assert calls == [1, 1]
+    assert (output_root / "valid_run").is_dir()
+    assert len(list((output_root / "_quarantine").iterdir())) == 1
+
+
+def test_pc_main_stops_after_consecutive_runtime_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[int] = []
+
+    def failing_round(**kwargs: object):
+        calls.append(int(kwargs["round_index"]))
+        raise PcBenchError("capture gate failed")
+
+    runner, _events, common = _install_pc_main_mocks(
+        monkeypatch,
+        tmp_path,
+        failing_round,
+    )
+    assert (
+        runner.main(
+            common
+            + [
+                "--workload",
+                "S1",
+                "--rounds",
+                "4",
+                "--max-consecutive-failures",
+                "2",
+            ]
+        )
+        == 1
+    )
+    stderr = capsys.readouterr().err
+    assert calls == [1, 2]
+    assert "early stop" in stderr
+    assert "remaining=2" in stderr
+
+
+def test_pc_main_success_resets_failure_counter_but_batch_still_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    outcomes = iter((False, True, False, True))
+    calls: list[int] = []
+
+    def alternating_round(**kwargs: object):
+        calls.append(int(kwargs["round_index"]))
+        if not next(outcomes):
+            raise PcBenchError("transient capture failure")
+        return (
+            tmp_path / "ok",
+            {"frame_pacing": {"sample_frames": 10, "avg_fps": 60.0}},
+        )
+
+    runner, _events, common = _install_pc_main_mocks(
+        monkeypatch,
+        tmp_path,
+        alternating_round,
+    )
+    assert (
+        runner.main(
+            common
+            + [
+                "--workload",
+                "S1",
+                "--rounds",
+                "4",
+                "--max-consecutive-failures",
+                "2",
+            ]
+        )
+        == 1
+    )
+    stderr = capsys.readouterr().err
+    assert calls == [1, 2, 3, 4]
+    assert "early stop" not in stderr
+    assert "batch completed with failures" in stderr
 
 
 def test_pc_s1_samples_only_30s_after_tti_in_the_same_process(

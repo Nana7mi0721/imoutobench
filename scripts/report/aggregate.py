@@ -37,6 +37,9 @@ METRIC_SECTIONS = (
 VALID_SCORING_MODES = frozenset(
     {"ratio_deficit", "excess_over_floor", "damped_lower"}
 )
+IGNORED_DIR_NAMES = frozenset({"_quarantine"})
+STEADY_STATE_WORKLOADS = frozenset({"S2", "S3a", "S3b"})
+STEADY_STATE_MAX_AVG_FPS_RATIO = 1.25
 
 
 class ScoringError(ValueError):
@@ -90,6 +93,14 @@ def _discover_run_dirs(root: Path) -> list[Path]:
     candidates: set[Path] = set()
     for marker_name in ("run_meta.json", "summary_metrics.json"):
         for marker in root.rglob(marker_name):
+            relative_parent_parts = marker.relative_to(root).parts[:-1]
+            if any(
+                part in IGNORED_DIR_NAMES
+                or part.startswith("_quarantine")
+                or part.startswith("_task_state")
+                for part in relative_parent_parts
+            ):
+                continue
             candidates.add(marker.parent)
     return sorted(candidates, key=lambda path: str(path).casefold())
 
@@ -136,6 +147,181 @@ def load_runs(input_path: str | Path) -> list[RunRecord]:
         )
     )
     return records
+
+
+def _extract_record_target_fps(record: RunRecord) -> float | None:
+    run_id = str(record.meta.get("run_id") or record.run_dir.name)
+    frame_pacing = record.summary.get("frame_pacing")
+    summary_raw = (
+        frame_pacing.get("target_fps")
+        if isinstance(frame_pacing, Mapping)
+        else None
+    )
+    collection = record.meta.get("collection")
+    meta_raw = (
+        collection.get("presentmon_target_fps")
+        if isinstance(collection, Mapping)
+        else None
+    )
+
+    def parse(value: Any, field_name: str) -> float | None:
+        if value is None:
+            return None
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or float(value) <= 0.0
+        ):
+            raise ScoringError(
+                f"{run_id}: {field_name} must be a finite number > 0"
+            )
+        return float(value)
+
+    summary_fps = parse(summary_raw, "summary_metrics.frame_pacing.target_fps")
+    meta_fps = parse(
+        meta_raw,
+        "run_meta.collection.presentmon_target_fps",
+    )
+    if (
+        summary_fps is not None
+        and meta_fps is not None
+        and abs(summary_fps - meta_fps) > 1e-6
+    ):
+        raise ScoringError(
+            f"{run_id}: target_fps mismatch between run_meta "
+            f"({meta_fps:g}) and summary_metrics ({summary_fps:g})"
+        )
+    return meta_fps if meta_fps is not None else summary_fps
+
+
+def _find_batch_mode_metadata(run_dir: Path) -> Path | None:
+    for directory in (run_dir, *run_dir.parents):
+        candidate = directory / "mode_metadata.json"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _parse_positive_fps(value: Any, *, field_name: str, context: str) -> float:
+    if not _is_finite_number(value) or float(value) <= 0.0:
+        raise ScoringError(f"{context}: {field_name} must be a finite number > 0")
+    return float(value)
+
+
+def _validate_mode_metadata_fps(record: RunRecord) -> None:
+    metadata_path = _find_batch_mode_metadata(record.run_dir)
+    if metadata_path is None:
+        return
+    run_id = str(record.meta.get("run_id") or record.run_dir.name)
+    context = f"{run_id} (mode_metadata: {metadata_path})"
+    try:
+        with metadata_path.open("r", encoding="utf-8-sig") as handle:
+            metadata = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ScoringError(f"{context}: cannot parse mode_metadata.json: {exc}") from exc
+    if not isinstance(metadata, Mapping):
+        raise ScoringError(f"{context}: mode_metadata.json must be a JSON object")
+
+    mode_fps = _parse_positive_fps(
+        metadata.get("target_fps"),
+        field_name="mode_metadata.target_fps",
+        context=context,
+    )
+    frame_pacing = record.summary.get("frame_pacing")
+    collection = record.meta.get("collection")
+    candidates = (
+        (
+            "collection.presentmon_target_fps",
+            collection.get("presentmon_target_fps")
+            if isinstance(collection, Mapping)
+            else None,
+        ),
+        (
+            "frame_pacing.target_fps",
+            frame_pacing.get("target_fps")
+            if isinstance(frame_pacing, Mapping)
+            else None,
+        ),
+    )
+    for field_name, value in candidates:
+        if value is None:
+            continue
+        declared_fps = _parse_positive_fps(
+            value, field_name=field_name, context=context
+        )
+        if abs(declared_fps - mode_fps) > 1e-6:
+            raise ScoringError(
+                f"{context}: {field_name}={declared_fps:g} FPS conflicts with "
+                f"batch mode_metadata.json target_fps={mode_fps:g} FPS"
+            )
+
+
+def _check_steady_state_avg_fps_ceiling(
+    workload_id: str,
+    target_fps: float | None,
+    median_avg_fps: float | None,
+    *,
+    context: str,
+) -> None:
+    if (
+        workload_id not in STEADY_STATE_WORKLOADS
+        or target_fps is None
+        or median_avg_fps is None
+    ):
+        return
+    limit_fps = target_fps * STEADY_STATE_MAX_AVG_FPS_RATIO
+    if median_avg_fps > limit_fps:
+        raise ScoringError(
+            f"{context}: declared target_fps={target_fps:g} FPS contradicts "
+            f"measured median avg_fps={median_avg_fps:.2f} FPS in steady-state "
+            f"workload {workload_id} (limit {limit_fps:.2f} FPS = "
+            f"{STEADY_STATE_MAX_AVG_FPS_RATIO:g}x target_fps)"
+        )
+
+
+def _validate_group_target_fps(
+    platform_group: str,
+    engine_id: str,
+    workload_id: str,
+    records: Sequence[RunRecord],
+) -> float | None:
+    explicit_buckets: list[tuple[float, list[str]]] = []
+    missing_run_ids: list[str] = []
+    for record in records:
+        target_fps = _extract_record_target_fps(record)
+        run_id = str(record.meta.get("run_id") or record.run_dir.name)
+        if target_fps is None:
+            missing_run_ids.append(run_id)
+            continue
+        for bucket_fps, run_ids in explicit_buckets:
+            if abs(target_fps - bucket_fps) <= 1e-6:
+                run_ids.append(run_id)
+                break
+        else:
+            explicit_buckets.append((target_fps, [run_id]))
+
+    if len(explicit_buckets) > 1:
+        details = "; ".join(
+            f"{target_fps:g} FPS: {', '.join(run_ids)}"
+            for target_fps, run_ids in explicit_buckets
+        )
+        raise ScoringError(
+            f"mixed target_fps runs in group "
+            f"({platform_group}, {engine_id}, {workload_id}): {details}"
+        )
+
+    if explicit_buckets and missing_run_ids:
+        explicit_fps, explicit_run_ids = explicit_buckets[0]
+        if abs(explicit_fps - 60.0) > 1e-6:
+            raise ScoringError(
+                f"mixed target_fps runs in group "
+                f"({platform_group}, {engine_id}, {workload_id}): "
+                f"missing target_fps (historical default 60 FPS): "
+                f"{', '.join(missing_run_ids)}; "
+                f"{explicit_fps:g} FPS: {', '.join(explicit_run_ids)}"
+            )
+    return explicit_buckets[0][0] if explicit_buckets else None
 
 
 def _flatten_numeric_metrics(summary: Mapping[str, Any]) -> dict[str, float]:
@@ -241,6 +427,30 @@ def aggregate_records(
 
     aggregates: list[dict[str, Any]] = []
     for (platform_group, engine_id, workload_id), group in sorted(grouped.items()):
+        for record in group:
+            _validate_mode_metadata_fps(record)
+        group_target_fps = _validate_group_target_fps(
+            platform_group,
+            engine_id,
+            workload_id,
+            group,
+        )
+        avg_fps_samples = [
+            float(record.summary["frame_pacing"]["avg_fps"])
+            for record in group
+            if isinstance(record.summary.get("frame_pacing"), Mapping)
+            and _is_finite_number(
+                record.summary["frame_pacing"].get("avg_fps")
+            )
+        ]
+        _check_steady_state_avg_fps_ceiling(
+            workload_id,
+            group_target_fps,
+            float(statistics.median(avg_fps_samples))
+            if avg_fps_samples
+            else None,
+            context=f"({platform_group}, {engine_id}, {workload_id})",
+        )
         samples_by_metric: dict[str, list[float]] = {}
         presentmon_lost_etw_events: dict[str, int] = {}
         for record in group:
@@ -309,6 +519,8 @@ def aggregate_records(
                 ordered_losses.values()
             )
             aggregate["presentmon_lost_etw_events_by_run"] = ordered_losses
+        if group_target_fps is not None:
+            aggregate["target_fps"] = group_target_fps
         aggregates.append(aggregate)
     return aggregates
 
@@ -625,6 +837,26 @@ def _aggregate_index(
     return index
 
 
+def _aggregate_target_fps(
+    aggregate: Mapping[str, Any] | None,
+    *,
+    context: str,
+) -> float | None:
+    if aggregate is None or aggregate.get("target_fps") is None:
+        return None
+    value = aggregate.get("target_fps")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or float(value) <= 0.0
+    ):
+        raise ScoringError(
+            f"{context}: aggregate target_fps must be a finite number > 0"
+        )
+    return float(value)
+
+
 def _metric_median(
     index: Mapping[tuple[str, str, str], Mapping[str, Any]],
     platform_group: str,
@@ -660,6 +892,66 @@ def evaluate_scores(
         if group_name not in present_groups:
             continue
         baseline_engine = str(baseline_engines[group_name])
+        workload_ids = {
+            str(metric_config["workload_id"])
+            for subscore_config in group_config["subscores"].values()
+            for metric_config in subscore_config["metrics"]
+        }
+        for workload_id in sorted(workload_ids):
+            baseline_aggregate = index.get(
+                (group_name, baseline_engine, workload_id)
+            )
+            candidate_aggregate = index.get(
+                (group_name, candidate_engine, workload_id)
+            )
+            for role_engine, role_aggregate in (
+                (baseline_engine, baseline_aggregate),
+                (candidate_engine, candidate_aggregate),
+            ):
+                if role_aggregate is None:
+                    continue
+                role_target_fps = _aggregate_target_fps(
+                    role_aggregate,
+                    context=f"{group_name}/{role_engine}/{workload_id}",
+                )
+                pacing_metrics = role_aggregate.get("metrics", {}).get(
+                    "frame_pacing.avg_fps"
+                )
+                median_avg_fps = (
+                    float(pacing_metrics["median"])
+                    if isinstance(pacing_metrics, Mapping)
+                    and _is_finite_number(pacing_metrics.get("median"))
+                    else None
+                )
+                _check_steady_state_avg_fps_ceiling(
+                    workload_id,
+                    role_target_fps,
+                    median_avg_fps,
+                    context=f"{group_name}/{role_engine}/{workload_id}",
+                )
+            baseline_fps = _aggregate_target_fps(
+                baseline_aggregate,
+                context=(
+                    f"{group_name}/{baseline_engine}/{workload_id}"
+                ),
+            )
+            candidate_fps = _aggregate_target_fps(
+                candidate_aggregate,
+                context=(
+                    f"{group_name}/{candidate_engine}/{workload_id}"
+                ),
+            )
+            if (
+                baseline_fps is not None
+                and candidate_fps is not None
+                and abs(baseline_fps - candidate_fps) > 1e-6
+            ):
+                raise ScoringError(
+                    f"cross-engine target_fps mismatch for "
+                    f"({group_name}, {workload_id}): baseline "
+                    f"{baseline_engine}={baseline_fps:g} FPS, candidate "
+                    f"{candidate_engine}={candidate_fps:g} FPS"
+                )
         weights = {
             name: float(weight)
             for name, weight in group_config["weights"].items()

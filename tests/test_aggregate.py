@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import copy
 import json
 import math
+import shutil
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,7 @@ from scripts.report.aggregate import (
     AggregateBundle,
     DEFAULT_WEIGHTS_PATH,
     RunRecord,
+    ScoringError,
     aggregate_directory,
     aggregate_records,
     build_aggregate_payload,
@@ -580,3 +583,297 @@ def test_lwsmf_scoring_config_compares_candidate_to_steam_original() -> None:
         "smoothness",
         "efficiency",
     }
+
+
+def _fps_record(run_id: str, target_fps: float) -> RunRecord:
+    return RunRecord(
+        run_dir=Path(run_id),
+        meta={
+            "run_id": run_id,
+            "platform_group": "pc",
+            "engine_id": "candidate",
+            "workload_id": "S3b",
+            "collection": {"presentmon_target_fps": target_fps},
+        },
+        summary={
+            "frame_pacing": {
+                "avg_fps": 60.0,
+                "target_fps": target_fps,
+            }
+        },
+    )
+
+
+def test_load_runs_ignores_quarantine_subtree(tmp_path: Path) -> None:
+    raw_root = tmp_path / "raw"
+    write_sample_raw_data(raw_root)
+    source_meta = next(raw_root.rglob("run_meta.json"))
+    quarantined_run = raw_root / "_quarantine" / "bad_120"
+    shutil.copytree(source_meta.parent, quarantined_run)
+
+    meta_path = quarantined_run / "run_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta.setdefault("collection", {})["presentmon_target_fps"] = 120.0
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    summary_path = quarantined_run / "summary_metrics.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary.setdefault("frame_pacing", {})["target_fps"] = 120.0
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+
+    records = load_runs(raw_root)
+    assert len(records) == expected_sample_run_count()
+    assert all("_quarantine" not in record.run_dir.parts for record in records)
+
+
+def test_aggregate_records_rejects_mixed_target_fps_in_one_group() -> None:
+    records = [
+        _fps_record("run60_a", 60.0),
+        _fps_record("run60_b", 60.0),
+        _fps_record("run120", 120.0),
+    ]
+
+    with pytest.raises(ScoringError) as exc_info:
+        aggregate_records(records)
+    message = str(exc_info.value)
+    assert "run60_a" in message
+    assert "run120" in message
+    assert "60 FPS" in message
+    assert "120 FPS" in message
+
+
+def test_aggregate_records_rejects_meta_summary_target_fps_mismatch() -> None:
+    record = _fps_record("contradictory", 60.0)
+    record.summary["frame_pacing"]["target_fps"] = 120.0
+
+    with pytest.raises(ScoringError, match="contradictory"):
+        aggregate_records([record])
+
+
+def test_aggregate_records_rejects_historical_default_with_non_60_fps() -> None:
+    historical = RunRecord(
+        run_dir=Path("historical"),
+        meta={
+            "run_id": "historical",
+            "platform_group": "pc",
+            "engine_id": "candidate",
+            "workload_id": "S3b",
+        },
+        summary={"frame_pacing": {"avg_fps": 60.0}},
+    )
+
+    with pytest.raises(ScoringError, match="historical default 60 FPS"):
+        aggregate_records(
+            [historical, _fps_record("explicit_120", 120.0)]
+        )
+
+
+def test_evaluate_scores_rejects_cross_engine_target_fps_mismatch(
+    sample_runs,
+) -> None:
+    config = load_scoring_config(DEFAULT_WEIGHTS_PATH)
+    aggregates = copy.deepcopy(
+        aggregate_records(
+            sample_runs,
+            jitter_threshold=float(config["jitter_threshold"]),
+        )
+    )
+    baseline_engine = str(config["baseline_engines"]["pc"])
+    candidate_engine = str(config["candidate_engine_id"])
+    for aggregate in aggregates:
+        if (
+            aggregate["platform_group"] == "pc"
+            and aggregate["workload_id"] == "S3b"
+        ):
+            if aggregate["engine_id"] == baseline_engine:
+                aggregate["target_fps"] = 60.0
+            elif aggregate["engine_id"] == candidate_engine:
+                aggregate["target_fps"] = 120.0
+
+    with pytest.raises(ScoringError, match="cross-engine target_fps"):
+        evaluate_scores(aggregates, config)
+
+
+def test_historical_runs_without_target_fps_remain_aggregatable_and_scorable(
+    sample_runs,
+) -> None:
+    historical: list[RunRecord] = []
+    for record in sample_runs:
+        meta = copy.deepcopy(record.meta)
+        collection = meta.get("collection")
+        if isinstance(collection, dict):
+            collection.pop("presentmon_target_fps", None)
+        summary = copy.deepcopy(record.summary)
+        frame_pacing = summary.get("frame_pacing")
+        if isinstance(frame_pacing, dict):
+            frame_pacing.pop("target_fps", None)
+        historical.append(
+            RunRecord(
+                run_dir=record.run_dir,
+                meta=meta,
+                summary=summary,
+            )
+        )
+
+    config = load_scoring_config(DEFAULT_WEIGHTS_PATH)
+    aggregates = aggregate_records(
+        historical,
+        jitter_threshold=float(config["jitter_threshold"]),
+    )
+    assert all("target_fps" not in aggregate for aggregate in aggregates)
+    scores = evaluate_scores(aggregates, config)
+    assert scores
+
+
+def _steady_fps_record(
+    run_id: str,
+    target_fps: float,
+    avg_fps: float,
+    workload_id: str = "S3b",
+    run_dir: Path | None = None,
+) -> RunRecord:
+    record = _fps_record(run_id, target_fps)
+    return RunRecord(
+        run_dir=run_dir if run_dir is not None else Path(run_id),
+        meta={**record.meta, "workload_id": workload_id},
+        summary={"frame_pacing": {"avg_fps": avg_fps, "target_fps": target_fps}},
+    )
+
+
+@pytest.mark.parametrize("workload_id", ["S2", "S3a", "S3b"])
+def test_aggregate_records_rejects_steady_state_fps_exceeding_declared_target(
+    workload_id: str,
+) -> None:
+    records = [
+        _steady_fps_record("r1", 60.0, 119.9, workload_id),
+        _steady_fps_record("r2", 60.0, 120.0, workload_id),
+        _steady_fps_record("r3", 60.0, 120.1, workload_id),
+    ]
+
+    with pytest.raises(ScoringError) as exc_info:
+        aggregate_records(records)
+    message = str(exc_info.value)
+    assert workload_id in message
+    assert "target_fps=60" in message
+    assert "120.00" in message
+
+
+def test_aggregate_records_allows_nonsteady_s1_above_target_fps() -> None:
+    records = [
+        _steady_fps_record(f"s1_{index}", 60.0, 120.0, "S1")
+        for index in range(3)
+    ]
+
+    aggregates = aggregate_records(records)
+
+    assert aggregates[0]["metrics"]["frame_pacing.avg_fps"]["median"] == 120.0
+
+
+def test_aggregate_records_allows_steady_state_at_declared_high_target() -> None:
+    records = [
+        _steady_fps_record("r1", 120.0, 119.8, "S3b"),
+        _steady_fps_record("r2", 120.0, 120.0, "S3b"),
+    ]
+
+    aggregates = aggregate_records(records)
+
+    assert aggregates[0]["target_fps"] == 120.0
+
+
+def test_evaluate_scores_rejects_steady_state_fps_above_declared_target(
+    sample_runs,
+) -> None:
+    config = load_scoring_config(DEFAULT_WEIGHTS_PATH)
+    aggregates = copy.deepcopy(
+        aggregate_records(
+            sample_runs,
+            jitter_threshold=float(config["jitter_threshold"]),
+        )
+    )
+    for aggregate in aggregates:
+        if aggregate["platform_group"] == "pc" and aggregate["workload_id"] == "S3b":
+            aggregate["target_fps"] = 60.0
+            aggregate["metrics"]["frame_pacing.avg_fps"]["median"] = 115.0
+
+    with pytest.raises(ScoringError) as exc_info:
+        evaluate_scores(aggregates, config)
+    assert "S3b" in str(exc_info.value)
+    assert "115.00" in str(exc_info.value)
+
+
+def test_load_runs_rejects_mode_metadata_conflicting_with_declared_fps(
+    tmp_path: Path,
+) -> None:
+    raw_root = tmp_path / "raw"
+    write_sample_raw_data(raw_root)
+    source_meta = next(raw_root.rglob("run_meta.json"))
+    run_dir = tmp_path / "batch_90fps" / source_meta.parent.name
+    shutil.copytree(source_meta.parent, run_dir)
+
+    meta_path = run_dir / "run_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta.setdefault("collection", {})["presentmon_target_fps"] = 60.0
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    summary_path = run_dir / "summary_metrics.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary.setdefault("frame_pacing", {})["target_fps"] = 60.0
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    (tmp_path / "batch_90fps" / "mode_metadata.json").write_text(
+        json.dumps({"target_fps": 90}), encoding="utf-8"
+    )
+
+    records = load_runs(run_dir)
+    with pytest.raises(ScoringError) as exc_info:
+        aggregate_records(records)
+    message = str(exc_info.value)
+    assert "mode_metadata" in message
+    assert "60" in message and "90" in message
+
+
+def test_load_runs_rejects_stale_60_fps_declaration_when_mode_metadata_is_120(
+    tmp_path: Path,
+) -> None:
+    raw_root = tmp_path / "raw"
+    write_sample_raw_data(raw_root)
+    source_meta = next(raw_root.rglob("run_meta.json"))
+    run_dir = tmp_path / "batch_120fps" / source_meta.parent.name
+    shutil.copytree(source_meta.parent, run_dir)
+
+    meta_path = run_dir / "run_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta.setdefault("collection", {})["presentmon_target_fps"] = 60.0
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    summary_path = run_dir / "summary_metrics.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary.setdefault("frame_pacing", {})["target_fps"] = 60.0
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    (tmp_path / "batch_120fps" / "mode_metadata.json").write_text(
+        json.dumps({"target_fps": 120}), encoding="utf-8"
+    )
+
+    records = load_runs(run_dir)
+    with pytest.raises(ScoringError, match="120"):
+        aggregate_records(records)
+
+
+def test_mode_metadata_consistent_target_fps_passes_and_absence_is_compatible(
+    tmp_path: Path,
+    sample_runs,
+) -> None:
+    raw_root = tmp_path / "raw"
+    write_sample_raw_data(raw_root)
+    batch_dir = tmp_path / "batch_60fps"
+    run_dirs = sorted({path.parent for path in raw_root.rglob("run_meta.json")})
+    for source_dir in run_dirs:
+        shutil.copytree(source_dir, batch_dir / source_dir.name)
+    (batch_dir / "mode_metadata.json").write_text(
+        json.dumps({"target_fps": 60}), encoding="utf-8"
+    )
+
+    matched = load_runs(batch_dir)
+    assert aggregate_records(matched)
+
+    no_metadata_dir = tmp_path / "batch_no_metadata"
+    shutil.copytree(batch_dir / run_dirs[0].name, no_metadata_dir / run_dirs[0].name)
+    without_metadata = load_runs(no_metadata_dir)
+    assert aggregate_records(without_metadata)
+    assert aggregate_records(sample_runs)

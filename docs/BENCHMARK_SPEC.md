@@ -183,6 +183,14 @@ WOLF_DATA_ROOT=<path/to/Data> cargo test --release -p wolf-game --test m3_perf_b
 
 每个引擎版本必须完整执行以下固定场景。**S1、S2（Load 场景）默认/推荐执行 5 轮，S3a、S3b 默认执行 3 轮**（每轮彻底重启进程），取各轮**中位数（Median）**作为最终成绩；**S4 执行 2 轮**取均值（需间隔充分降温）。
 
+PC `run_pc_bench.py` 支持以下测试档位。只有 `release` 档满足正式发布、发版验收与跨引擎榜单口径；`probe` 和 `fast` 仅用于探活与开发迭代，不得作为正式榜单结果发布。
+
+| 档位 | S1 | S2 | S3a | S3b | 用途 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `probe` | 1 | 1 | 1 | 1 | 打包/环境变更后的链路探活 |
+| `fast` | 3 | 3 | 2 | 2 | 常规性能优化迭代回归 |
+| `release` | 5 | 5 | 3 | 3 | 发版候选和最终正式验收 |
+
 抖动加测门控只检查当前 `(platform_group, workload_id)` 实际参与计分的指标（含 `ratio_deficit` / `excess_over_floor` 使用的 `pace_metric`）：仅当指标同时满足**极差 `max - min` 大于 `jitter_abs_deadbands` 对应绝对死区**且**极差/中位数超过 15%**（或中位数为 0 且存在非零极差）时，才追加 2 轮并标记环境抖动告警。`max - min <= deadband` 时不判抖动。非计分观测指标超过相对阈值时仅记入 `observational_jitter_metrics` 并在报告附注中披露，不触发强制加测。
 
 | 剧本 ID | 场景名称 | 适用平台 | 前置存档入口 | 有效采样时长 | 操作序列与观测重点 |
@@ -247,7 +255,13 @@ PC 组正式采集若 PresentMon 报告 ETW 丢事件，必须在 `run_meta.json
 
 PC 组在 PresentMon、目标进程及辅助采样器全部结束后，必须先原子落盘 `capture_state.json` 并登记原始 CSV 的大小与 SHA-256，再进入解析和汇总。解析、资源统计与 VRAM 对齐必须在独立 Python 子进程中执行，请求和结果分别保存为 `analysis_request.json`、`analysis_result.json`，子进程标准输出与原生崩溃诊断保存在 `analysis_worker.log`。状态至少区分 `capture_complete`、`capture_rejected`、`analysis_pending`、`analysis_failed`、`analysis_complete` 与 `run_complete`。
 
+PC 组 `collection` 段可记录可选的 `run_profile`（`"probe"`、`"fast"` 或 `"release"`）。历史批次缺少该字段时仍须正常校验；未传 `--profile` 的兼容调用也可缺省该字段。
+
+同一批次目录（即同一 `output_root`）内严禁混入不同 `target_fps`（60/90/120）的 run。采集器必须在启动目标前校验既有 `run_meta.json` 的 `collection.presentmon_target_fps`（缺失时回退读取 `summary_metrics.json.frame_pacing.target_fps`），发现冲突即 fail-closed；聚合器读取时也必须校验。向既有批次追加轮次时，`--round-start` 只能用于 `presentmon_target_fps` 完全一致的批次。
+
 若分析子进程异常退出（包括 Windows `0xC0000005`），运行器必须记录退出码与非零失败、保留原始采集/检查点/请求/日志，并且不得写出可计分 `summary_metrics.json`，也不得覆盖该 run 目录后重试。历史批次缺少上述可选审计文件时仍应正常读取和校验。
+
+稳态场景（`S2`、`S3a`、`S3b`）若窗口失焦等原因导致 `avg_fps < 0.80 * target_fps`，采集器必须将该轮标记为 `capture_rejected`，禁止写出 `run_meta.json` 与 `summary_metrics.json`，并在清理全部子进程和文件句柄后把 run 移入 `<output_root>/_quarantine/<run_id>/`。聚合器必须忽略 `_quarantine/` 与 `_task_state*` 子树，不得把隔离数据纳入结果。
 
 Android `collection` 段必须保留采集环境与实际通道证据，至少包括：
 
@@ -415,6 +429,8 @@ $$\text{ImoutoBench Score} = \exp\left(\frac{\sum_k w_k \ln(\text{SubScore}_k)}{
 5. **USB 供电干扰功耗**：插着数据线读 `current_now` 得到的是充放电净电流而非真实耗电，S4 场景必须纯电池 + 无线 ADB。
 6. **系统 WebView 版本漂移**：Android 端测试跨天进行时，若系统自动更新了 WebView，可能导致 HBOX MV 成绩变化，须锁定并在 `run_meta.json` 记录 WebView 版本号。
 7. **S3b 前置推进隔离**：Android 组《妹生活》HBOX 由 Slot 1 推进至 Day 1 深夜的过程严禁混入帧率与耗时统计，必须等深夜画面稳定 3 秒后再启动 60s 采样窗口；LWSMF Android 直接读深夜存档，无前置推进阶段。
+8. **跨帧率混批**：60/90/120 FPS 必须使用独立批次目录。采集器与聚合器发现同一组内存在多个显式 `target_fps`、历史缺省 60 FPS 与非 60 FPS 混用，或候选/基线帧率不一致时，必须拒绝采集或算分。
+9. **失焦低帧污染**：稳态场景低于目标帧率 80% 时，该轮必须拒绝并隔离到 `_quarantine/`，不得写入可计分汇总；开发期发现失焦或重试耗尽后必须停止后续无效长跑。
 
 ### 8.2 报告发布必备披露项
 
