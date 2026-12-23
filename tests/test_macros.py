@@ -86,7 +86,13 @@ class _PcSink:
 def test_android_macro_profiles_cover_both_engines_and_loop_periods() -> None:
     profiles = load_macro_profiles()
 
-    assert set(profiles) == {"hbox_mv", "imouto_life_monochrome", "lwsmf"}
+    assert set(profiles) == {
+        "hbox_mv",
+        "imouto_life_monochrome",
+        "lwsmf",
+        "lwsmf_unity",
+        "lwsmf_hbox",
+    }
     for profile in profiles.values():
         assert profile["orientation"] == "landscape"
         assert {"prepare", "s3a_loop", "s3b_loop"} <= set(profile)
@@ -98,7 +104,7 @@ def test_android_macro_profiles_cover_both_engines_and_loop_periods() -> None:
             profile["s3b_loop"],
         ):
             for step in section["steps"]:
-                if step["action"] in {"tap", "long_press"}:
+                if step["action"] in {"tap", "long_press", "double_tap"}:
                     x, y = step["at"]
                     assert 0.0 <= x <= 1.0
                     assert 0.0 <= y <= 1.0
@@ -264,6 +270,24 @@ def test_android_steps_execute_tap_key_and_sleep() -> None:
         ["input", "keyevent", "KEYCODE_BACK"],
     ]
     assert sleeps == [0.1]
+
+
+def test_android_double_tap_runs_both_taps_in_one_remote_shell() -> None:
+    runner = _AndroidRunner()
+    display = LogicalDisplay(
+        width=3168,
+        height=1440,
+        orientation=1,
+        orientation_name="landscape",
+    )
+    execute_steps(
+        [{"action": "double_tap", "at": [0.5, 0.5229]}],
+        runner=runner,
+        display=display,
+    )
+    assert runner.commands == [
+        ["input tap 1584 753; sleep 0.1; input tap 1584 753"]
+    ]
 
 
 def test_android_screenshot_png_validation_and_retry(

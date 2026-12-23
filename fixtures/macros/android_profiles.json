@@ -1,8 +1,14 @@
 {
   "schema_version": 1,
   "coordinate_basis": {
-    "landscape": [3168, 1440],
-    "portrait": [1440, 3168],
+    "landscape": [
+      3168,
+      1440
+    ],
+    "portrait": [
+      1440,
+      3168
+    ],
     "note": "All tap coordinates are normalized by the active logical viewport."
   },
   "profiles": {
@@ -24,7 +30,10 @@
           },
           {
             "action": "tap",
-            "at": [0.189394, 0.805556],
+            "at": [
+              0.189394,
+              0.805556
+            ],
             "label": "title continue"
           },
           {
@@ -33,7 +42,10 @@
           },
           {
             "action": "tap",
-            "at": [0.505051, 0.243056],
+            "at": [
+              0.505051,
+              0.243056
+            ],
             "d2_event": "save_load",
             "label": "load slot 1"
           },
@@ -49,7 +61,10 @@
         "steps": [
           {
             "action": "tap",
-            "at": [0.871212, 0.895833],
+            "at": [
+              0.871212,
+              0.895833
+            ],
             "label": "open data overlay"
           },
           {
@@ -58,7 +73,10 @@
           },
           {
             "action": "long_press",
-            "at": [0.918561, 0.694444],
+            "at": [
+              0.918561,
+              0.694444
+            ],
             "duration_ms": 800,
             "label": "close data overlay"
           },
@@ -74,7 +92,10 @@
         "steps": [
           {
             "action": "tap",
-            "at": [0.871212, 0.895833],
+            "at": [
+              0.871212,
+              0.895833
+            ],
             "d2_event": "night_ui_open",
             "label": "open night data overlay"
           },
@@ -84,7 +105,10 @@
           },
           {
             "action": "long_press",
-            "at": [0.918561, 0.694444],
+            "at": [
+              0.918561,
+              0.694444
+            ],
             "duration_ms": 800,
             "label": "close night data overlay"
           },
@@ -115,7 +139,10 @@
           {
             "action": "tap_if_reference_matches",
             "check": "recovery_dialog",
-            "at": [0.573232, 0.630556],
+            "at": [
+              0.573232,
+              0.630556
+            ],
             "label": "return interrupted session to title when recovery dialog is visible"
           },
           {
@@ -133,7 +160,10 @@
           },
           {
             "action": "tap",
-            "at": [0.252525, 0.840278],
+            "at": [
+              0.252525,
+              0.840278
+            ],
             "label": "title continue"
           },
           {
@@ -142,7 +172,10 @@
           },
           {
             "action": "tap",
-            "at": [0.378788, 0.25],
+            "at": [
+              0.378788,
+              0.25
+            ],
             "label": "select save data 1"
           },
           {
@@ -151,7 +184,10 @@
           },
           {
             "action": "tap",
-            "at": [0.426136, 0.642361],
+            "at": [
+              0.426136,
+              0.642361
+            ],
             "d2_event": "save_load",
             "label": "confirm load"
           },
@@ -167,7 +203,10 @@
         "steps": [
           {
             "action": "tap",
-            "at": [0.852273, 0.895833],
+            "at": [
+              0.852273,
+              0.895833
+            ],
             "label": "open data overlay"
           },
           {
@@ -191,7 +230,10 @@
         "steps": [
           {
             "action": "tap",
-            "at": [0.852273, 0.895833],
+            "at": [
+              0.852273,
+              0.895833
+            ],
             "d2_event": "night_ui_open",
             "label": "open night data overlay"
           },
@@ -230,7 +272,10 @@
           },
           {
             "action": "tap",
-            "at": [0.5, 0.5],
+            "at": [
+              0.5,
+              0.5
+            ],
             "label": "dismiss title instruction"
           },
           {
@@ -239,7 +284,10 @@
           },
           {
             "action": "tap",
-            "at": [0.252525, 0.840278],
+            "at": [
+              0.252525,
+              0.840278
+            ],
             "label": "title continue"
           },
           {
@@ -248,7 +296,10 @@
           },
           {
             "action": "tap",
-            "at": [0.378788, 0.440972],
+            "at": [
+              0.378788,
+              0.440972
+            ],
             "label": "select stable visible save data 2"
           },
           {
@@ -257,7 +308,10 @@
           },
           {
             "action": "tap",
-            "at": [0.426136, 0.642361],
+            "at": [
+              0.426136,
+              0.642361
+            ],
             "d2_event": "save_load",
             "label": "confirm load"
           },
@@ -284,7 +338,10 @@
           },
           {
             "action": "tap",
-            "at": [0.5, 0.5],
+            "at": [
+              0.5,
+              0.5
+            ],
             "label": "dismiss title instruction"
           },
           {
@@ -293,7 +350,10 @@
           },
           {
             "action": "tap",
-            "at": [0.252525, 0.840278],
+            "at": [
+              0.252525,
+              0.840278
+            ],
             "label": "title continue"
           },
           {
@@ -302,7 +362,10 @@
           },
           {
             "action": "tap",
-            "at": [0.378788, 0.8125],
+            "at": [
+              0.378788,
+              0.8125
+            ],
             "label": "select late-night save data 4"
           },
           {
@@ -311,7 +374,10 @@
           },
           {
             "action": "tap",
-            "at": [0.426136, 0.642361],
+            "at": [
+              0.426136,
+              0.642361
+            ],
             "d2_event": "save_load",
             "label": "confirm load"
           },
@@ -327,7 +393,10 @@
         "steps": [
           {
             "action": "tap",
-            "at": [0.852273, 0.895833],
+            "at": [
+              0.852273,
+              0.895833
+            ],
             "label": "open data overlay"
           },
           {
@@ -336,7 +405,10 @@
           },
           {
             "action": "tap",
-            "at": [0.5, 0.958333],
+            "at": [
+              0.5,
+              0.958333
+            ],
             "label": "first blank tap to cancel data overlay"
           },
           {
@@ -345,7 +417,10 @@
           },
           {
             "action": "tap",
-            "at": [0.5, 0.958333],
+            "at": [
+              0.5,
+              0.958333
+            ],
             "label": "second blank tap to cancel data overlay"
           },
           {
@@ -360,7 +435,10 @@
         "steps": [
           {
             "action": "tap",
-            "at": [0.852273, 0.895833],
+            "at": [
+              0.852273,
+              0.895833
+            ],
             "d2_event": "night_ui_open",
             "label": "open night data overlay"
           },
@@ -370,7 +448,10 @@
           },
           {
             "action": "tap",
-            "at": [0.5, 0.958333],
+            "at": [
+              0.5,
+              0.958333
+            ],
             "label": "first blank tap to cancel night data overlay"
           },
           {
@@ -379,12 +460,369 @@
           },
           {
             "action": "tap",
-            "at": [0.5, 0.958333],
+            "at": [
+              0.5,
+              0.958333
+            ],
             "label": "second blank tap to cancel night data overlay"
           },
           {
             "action": "sleep",
             "seconds": 0.15
+          }
+        ]
+      }
+    },
+    "lwsmf_unity": {
+      "orientation": "landscape",
+      "note": "Calibrated on OnePlus PJZ110 at 3168x1440 landscape for third-party Unity 1.2.0-R24 (com.ji.mk1042791). The author added second-click confirmation: title continue uses double_tap (0.1s interval in one shell); slot row is selected once then load button loads on a single tap. KEYCODE_BACK exits to portrait launcher and must not be used. S3a toggles the bag button. S3b taps sister then dialogue to open the night choice menu and double-taps the blanket-tuck option to close it without advancing the day.",
+      "prepare": {
+        "post_checks": [
+          "bedroom"
+        ],
+        "steps": [
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title"
+            ],
+            "timeout_seconds": 40.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for unity title screen"
+          },
+          {
+            "action": "double_tap",
+            "at": [
+              0.1957,
+              0.825
+            ],
+            "label": "title continue double tap confirm"
+          },
+          {
+            "action": "sleep",
+            "seconds": 2.0
+          },
+          {
+            "action": "tap",
+            "at": [
+              0.2149,
+              0.2618
+            ],
+            "label": "select save slot 01"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.5
+          },
+          {
+            "action": "tap",
+            "at": [
+              0.8175,
+              0.809
+            ],
+            "d2_event": "save_load",
+            "label": "confirm load slot 01 save_load"
+          },
+          {
+            "action": "sleep",
+            "seconds": 5.0
+          }
+        ]
+      },
+      "s3b_prepare": {
+        "note": "Direct load of imported slot 02 (Day 125 23:40 late-night save).",
+        "post_checks": [
+          "load_target"
+        ],
+        "steps": [
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title"
+            ],
+            "timeout_seconds": 40.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for unity title screen"
+          },
+          {
+            "action": "double_tap",
+            "at": [
+              0.1957,
+              0.825
+            ],
+            "label": "title continue double tap confirm"
+          },
+          {
+            "action": "sleep",
+            "seconds": 2.0
+          },
+          {
+            "action": "tap",
+            "at": [
+              0.4,
+              0.2618
+            ],
+            "label": "select late-night save slot 02"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.5
+          },
+          {
+            "action": "tap",
+            "at": [
+              0.8175,
+              0.809
+            ],
+            "d2_event": "save_load",
+            "label": "confirm load slot 02 save_load"
+          },
+          {
+            "action": "sleep",
+            "seconds": 5.0
+          }
+        ]
+      },
+      "s3a_loop": {
+        "period_seconds": 2.0,
+        "note": "Calibrated on PJZ110 3168x1440: single tap on the bag button opens the bag data overlay and a second single tap on the same button closes it. KEYCODE_BACK is not used because it exits the app to launcher.",
+        "steps": [
+          {
+            "action": "tap",
+            "at": [
+              0.8623,
+              0.7833
+            ],
+            "label": "open bag data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.4
+          },
+          {
+            "action": "tap",
+            "at": [
+              0.8623,
+              0.7833
+            ],
+            "label": "close bag data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.4
+          }
+        ]
+      },
+      "s3b_loop": {
+        "period_seconds": 2.0,
+        "note": "Calibrated on PJZ110 3168x1440 night bedroom: tap sister to show the night prompt, then tap the dialogue area to open the mischief choice data overlay; close it with a double_tap on the blanket-tuck option (non-sleep option that returns to the exact clean night bedroom without advancing the day).",
+        "steps": [
+          {
+            "action": "tap",
+            "at": [
+              0.2898,
+              0.6493
+            ],
+            "label": "tap sleeping sister for night prompt"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.3
+          },
+          {
+            "action": "tap",
+            "at": [
+              0.5,
+              0.9097
+            ],
+            "d2_event": "night_ui_open",
+            "label": "open night mischief data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.4
+          },
+          {
+            "action": "double_tap",
+            "at": [
+              0.5,
+              0.5229
+            ],
+            "label": "close night choice data overlay via tuck-in option"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.3
+          }
+        ]
+      }
+    },
+    "lwsmf_hbox": {
+      "orientation": "landscape",
+      "note": "Calibrated on OnePlus PJZ110 at 3168x1440 landscape for HBOX LWSMF (jp.hbox.ImoutoFantasy.DLC 1.2.8, 4:3 canvas letterboxed x=304..2864). Custom menus require 150ms press (long_press) to register; 0ms input tap is dropped and 0.15s double taps trigger WebView pinch-zoom. KEYCODE_BACK opens the native exit confirmation dialog and must not be used.",
+      "prepare": {
+        "post_checks": [
+          "bedroom"
+        ],
+        "steps": [
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title"
+            ],
+            "timeout_seconds": 25.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for HBOX title screen"
+          },
+          {
+            "action": "long_press",
+            "at": [
+              0.195,
+              0.819
+            ],
+            "duration_ms": 150,
+            "label": "title continue"
+          },
+          {
+            "action": "sleep",
+            "seconds": 2.5
+          },
+          {
+            "action": "long_press",
+            "at": [
+              0.347,
+              0.208
+            ],
+            "duration_ms": 150,
+            "label": "select slot 2"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.6
+          },
+          {
+            "action": "long_press",
+            "at": [
+              0.347,
+              0.208
+            ],
+            "duration_ms": 150,
+            "d2_event": "save_load",
+            "label": "load slot 2 save_load"
+          },
+          {
+            "action": "sleep",
+            "seconds": 6.0
+          }
+        ],
+        "note": "HBOX load menu defaults its highlight to the most recent save (slot 3); the first 150ms press selects a different slot and a second 150ms press on the highlighted slot actually loads it. S2/S3a select slot 2 then confirm; the D2 save_load event marks the second (load-triggering) press."
+      },
+      "s3b_prepare": {
+        "note": "Direct load of late-night save in HBOX slot 03 (row 1, column 3; Day 1 22:30 user-saved late-night bedroom).",
+        "post_checks": [
+          "load_target"
+        ],
+        "steps": [
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title"
+            ],
+            "timeout_seconds": 25.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for HBOX title screen"
+          },
+          {
+            "action": "long_press",
+            "at": [
+              0.195,
+              0.819
+            ],
+            "duration_ms": 150,
+            "label": "title continue"
+          },
+          {
+            "action": "sleep",
+            "seconds": 2.5
+          },
+          {
+            "action": "long_press",
+            "at": [
+              0.5322,
+              0.2083
+            ],
+            "duration_ms": 150,
+            "d2_event": "save_load",
+            "label": "load late-night slot 03 save_load"
+          },
+          {
+            "action": "sleep",
+            "seconds": 6.0
+          }
+        ]
+      },
+      "s3a_loop": {
+        "period_seconds": 2.0,
+        "note": "Calibrated on PJZ110 3168x1440: 150ms press on the bag chest opens the bag data overlay; 150ms press on the bag panel title bar closes it back to the pixel-exact bedroom frame (verified closed MSE 0 across 3 cycles).",
+        "steps": [
+          {
+            "action": "long_press",
+            "at": [
+              0.8523,
+              0.7833
+            ],
+            "duration_ms": 150,
+            "label": "open bag data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.4
+          },
+          {
+            "action": "long_press",
+            "at": [
+              0.363,
+              0.281
+            ],
+            "duration_ms": 150,
+            "label": "close bag data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.4
+          }
+        ]
+      },
+      "s3b_loop": {
+        "period_seconds": 2.0,
+        "note": "HBOX night loop: 150ms press on the bag chest opens the night bag data overlay and 150ms press on its title bar closes it, using the same gesture semantics as the daytime loop.",
+        "steps": [
+          {
+            "action": "long_press",
+            "at": [
+              0.8523,
+              0.7833
+            ],
+            "duration_ms": 150,
+            "d2_event": "night_ui_open",
+            "label": "open night bag data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.4
+          },
+          {
+            "action": "long_press",
+            "at": [
+              0.363,
+              0.281
+            ],
+            "duration_ms": 150,
+            "label": "close night bag data overlay"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.4
           }
         ]
       }

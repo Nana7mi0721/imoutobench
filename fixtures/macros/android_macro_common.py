@@ -657,6 +657,19 @@ def execute_steps(
                     )
                 sleep(float(poll_seconds))
             report(f"{label}: matched reference {matched_name}")
+        elif action == "double_tap":
+            normalized_x, normalized_y = _require_normalized_xy(
+                step.get("at"), f"{label}.at"
+            )
+            pixel_x, pixel_y = display.to_pixels(normalized_x, normalized_y)
+            # Pass as one single command string: adb joins list args with spaces,
+            # which would otherwise split `sh -c` off from its command body.
+            runner.shell(
+                [
+                    f"input tap {pixel_x} {pixel_y}; sleep 0.1; input tap {pixel_x} {pixel_y}"
+                ]
+            )
+            report(f"{label}: double_tap ({pixel_x}, {pixel_y})")
         elif action == "key":
             key_name = step.get("name")
             if not isinstance(key_name, str) or not key_name.strip():

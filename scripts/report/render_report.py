@@ -55,6 +55,8 @@ ENGINE_LABELS_ZH = {
     "hbox_mv": "HBOX MV",
     "imouto_life_monochrome": "重构版",
     "lwsmf": "LWSMF (Godot C#)",
+    "lwsmf_unity": "LWSMF Unity 重制版",
+    "lwsmf_hbox": "LWSMF HBOX MV",
     "lwsmf_steam_original": "LWSMF Steam 原版",
 }
 ENGINE_LABELS_EN = {
@@ -62,6 +64,8 @@ ENGINE_LABELS_EN = {
     "hbox_mv": "HBOX MV",
     "imouto_life_monochrome": "Monochrome Candidate",
     "lwsmf": "LWSMF (Godot C#)",
+    "lwsmf_unity": "LWSMF Unity Remake",
+    "lwsmf_hbox": "LWSMF HBOX MV",
     "lwsmf_steam_original": "LWSMF Steam Original",
 }
 CJK_FONT_CANDIDATES = (
