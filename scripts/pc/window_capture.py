@@ -414,6 +414,7 @@ def focus_window(window_handle: int) -> None:
     handle = wintypes.HWND(window_handle)
     if not user32.IsWindow(handle):
         raise WindowCaptureError("target window no longer exists")
+    make_window_topmost(window_handle)
     for _attempt in range(3):
         user32.ShowWindow(handle, SW_RESTORE)
         user32.SetForegroundWindow(handle)

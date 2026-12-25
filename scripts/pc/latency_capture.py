@@ -28,6 +28,7 @@ from scripts.pc.window_capture import (
     client_rect_on_screen,
     enable_dpi_awareness,
     find_main_window,
+    make_window_topmost,
     move_window_client_to,
     resize_window_client_to,
 )
@@ -546,6 +547,7 @@ class ColdStartTtiCaptureSession:
                     f"expected {expected_width}x{expected_height}"
                 )
             move_window_client_to(window_handle, 0, 0)
+            make_window_topmost(window_handle)
             rect = client_rect_on_screen(window_handle)
             _park_cursor_outside(rect)
             roi = settings.roi
@@ -911,6 +913,7 @@ def capture_d2_latency(
                 f"{expected_width}x{expected_height}"
             )
         move_window_client_to(window_handle, 0, 0)
+        make_window_topmost(window_handle)
         rect = client_rect_on_screen(window_handle)
         _park_cursor_outside(rect)
         roi = settings.roi
