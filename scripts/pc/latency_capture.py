@@ -29,6 +29,7 @@ from scripts.pc.window_capture import (
     enable_dpi_awareness,
     find_main_window,
     move_window_client_to,
+    resize_window_client_to,
 )
 from scripts.pc.windows_ctypes import load_windows_dll
 
@@ -533,8 +534,9 @@ class ColdStartTtiCaptureSession:
             window_handle = _wait_for_window(
                 self.process, window_timeout_seconds
             )
-            rect = client_rect_on_screen(window_handle)
             expected_width, expected_height = expected_client_size
+            resize_window_client_to(window_handle, expected_width, expected_height)
+            rect = client_rect_on_screen(window_handle)
             if (rect.width, rect.height) != (
                 expected_width,
                 expected_height,
@@ -900,8 +902,9 @@ def capture_d2_latency(
     note: str | None = None
     try:
         window_handle = _wait_for_window(process, window_timeout_seconds)
-        rect = client_rect_on_screen(window_handle)
         expected_width, expected_height = expected_client_size
+        resize_window_client_to(window_handle, expected_width, expected_height)
+        rect = client_rect_on_screen(window_handle)
         if (rect.width, rect.height) != (expected_width, expected_height):
             raise LatencyCaptureError(
                 f"target client area is {rect.width}x{rect.height}; expected "

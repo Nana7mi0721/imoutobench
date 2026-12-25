@@ -54,6 +54,7 @@ from scripts.pc.latency_capture import (  # noqa: E402
 from scripts.pc.window_capture import (  # noqa: E402
     WindowCaptureError,
     find_main_window,
+    make_window_topmost,
     move_window_client_to,
 )
 from scripts.pc.storage_probe import (  # noqa: E402
@@ -92,6 +93,11 @@ PROCESS_SAMPLE_INTERVAL_SECONDS = 1.0
 MIN_PROCESS_SAMPLE_WALL_DELTA_SECONDS = 0.25
 TARGET_TERMINATE_GRACE_SECONDS = 5.0
 PRESENTMON_EXIT_GRACE_SECONDS = 30.0
+# Give the last ETW buffer flush a chance to land before terminating the target.
+PRESENTMON_FLUSH_BUFFER_SECONDS = 0.5
+# If PresentMon's own --timed deadline is within this window, wait for the clean
+# timed exit (which flushes the CSV) instead of forcing the ETW session down.
+PRESENTMON_NATURAL_WAIT_CAP_SECONDS = 20.0
 TYPEPERF_EXIT_GRACE_SECONDS = 5.0
 ETW_SESSION_PREFIX = "ImoutoBench_"
 DEFAULT_PRESENTMON_LOST_ETW_EVENTS_LIMIT = 0
@@ -1383,6 +1389,39 @@ def _runtime_version_manifest() -> dict[str, Any]:
     }
 
 
+def _ensure_presentmon_csv_ready(
+    presentmon_csv: Path, presentmon_log: Path
+) -> None:
+    """Validate that PresentMon flushed a non-empty CSV before we checkpoint.
+
+    A forcefully stopped ETW session can leave ``presentmon.csv`` absent or header
+    only. Failing here (with the PresentMon log tail) yields an actionable message
+    instead of the generic "missing raw artifact(s)" from the manifest.
+    """
+    if not presentmon_csv.is_file() or presentmon_csv.stat().st_size == 0:
+        detail = _read_text_tail(presentmon_log)
+        raise PcBenchError(
+            "presentmon.csv was not written before the capture was finalised; "
+            f"presentmon.log tail: {detail}"
+        )
+    try:
+        with presentmon_csv.open("r", encoding="utf-8", errors="replace") as handle:
+            header = handle.readline().strip()
+            first_data = handle.readline().strip()
+    except OSError as exc:
+        detail = _read_text_tail(presentmon_log)
+        raise PcBenchError(
+            f"cannot read presentmon.csv before checkpoint: {exc}; "
+            f"presentmon.log tail: {detail}"
+        ) from exc
+    if not header or not first_data:
+        detail = _read_text_tail(presentmon_log)
+        raise PcBenchError(
+            "presentmon.csv has no data rows before the capture was finalised; "
+            f"presentmon.log tail: {detail}"
+        )
+
+
 def _raw_capture_manifest(run_dir: Path) -> dict[str, dict[str, Any]]:
     required = ("presentmon.csv", "presentmon.log", "process_samples.csv")
     missing = [name for name in required if not (run_dir / name).is_file()]
@@ -2313,22 +2352,29 @@ def _presentmon_command(
     timeout_seconds: float,
     *,
     emit_qpc_time: bool = False,
+    process_id: int | None = None,
 ) -> list[str]:
     command = [
         str(config.presentmon_cli_path),
-        "--process_name",
-        target.process_name,
-        "--output_file",
-        str(output_csv),
-        "--v1_metrics",
-        "--no_console_stats",
-        "--timed",
-        f"{timeout_seconds:.3f}",
-        "--terminate_after_timed",
-        "--terminate_on_proc_exit",
-        "--session_name",
-        session_name,
     ]
+    if process_id is not None:
+        command.extend(["--process_id", str(process_id)])
+    else:
+        command.extend(["--process_name", target.process_name])
+    command.extend(
+        [
+            "--output_file",
+            str(output_csv),
+            "--v1_metrics",
+            "--no_console_stats",
+            "--timed",
+            f"{timeout_seconds:.3f}",
+            "--terminate_after_timed",
+            "--terminate_on_proc_exit",
+            "--session_name",
+            session_name,
+        ]
+    )
     if emit_qpc_time:
         command.append("--qpc_time")
     return command
@@ -2558,6 +2604,7 @@ def _position_target_window(process: subprocess.Popen[Any]) -> None:
     try:
         window_handle = find_main_window(process.pid, timeout_seconds=60.0)
         move_window_client_to(window_handle, 0, 0)
+        make_window_topmost(window_handle)
     except WindowCaptureError as exc:
         raise PcBenchError(
             f"cannot position the target window for macro input: {exc}"
@@ -2712,7 +2759,9 @@ def _run_single_round_inner(
                     workload.capture_seconds
                 )
 
-            def start_presentmon(*, emit_qpc_time: bool = False) -> None:
+            def start_presentmon(
+                *, emit_qpc_time: bool = False, process_id: int | None = None
+            ) -> None:
                 nonlocal presentmon_process, presentmon_timed_stop_monotonic
                 presentmon_process = subprocess.Popen(
                     _presentmon_command(
@@ -2722,6 +2771,7 @@ def _run_single_round_inner(
                         session_name,
                         presentmon_timeout,
                         emit_qpc_time=emit_qpc_time,
+                        process_id=process_id,
                     ),
                     stdout=presentmon_output,
                     stderr=subprocess.STDOUT,
@@ -2843,7 +2893,7 @@ def _run_single_round_inner(
                         f"{target_process.returncode}: {detail}"
                     )
                 time.sleep(PRESENTMON_TRIM_PADDING_SECONDS)
-                start_presentmon()
+                start_presentmon(process_id=target_process.pid)
                 assert presentmon_process is not None
                 capture_start = time.monotonic()
                 last_sample_at = capture_start
@@ -2889,6 +2939,7 @@ def _run_single_round_inner(
             script_started = False
             script_terminated = False
             script_return_code: int | None = None
+            sampling_completed_normally = False
             while True:
                 now = time.monotonic()
                 if (
@@ -2923,6 +2974,7 @@ def _run_single_round_inner(
                     )
                 remaining = deadline - now
                 if remaining <= 0.0:
+                    sampling_completed_normally = True
                     break
                 sleep_for = min(
                     remaining, PROCESS_SAMPLE_INTERVAL_SECONDS
@@ -3019,7 +3071,84 @@ def _run_single_round_inner(
                     f"workload script exited {script_return_code}: {detail}"
                 )
 
+            # Give the last ETW buffer flush a moment to land before the target
+            # disappears (prevents truncating the final 1-3s of the sample window).
+            if PRESENTMON_FLUSH_BUFFER_SECONDS > 0:
+                time.sleep(PRESENTMON_FLUSH_BUFFER_SECONDS)
+
             _terminate_process_tree(target_process, TARGET_TERMINATE_GRACE_SECONDS)
+
+            # --terminate_on_proc_exit does not fire reliably, and with --timed the
+            # process otherwise idles until the deadline (S1 ~90s, others ~10s) after
+            # the game is already gone. Stop the session explicitly so PresentMon
+            # flushes and exits within a few seconds; _wait_for_presentmon_exit remains
+            # the safety net and still validates exit code 0 plus CSV completeness.
+            if sampling_completed_normally:
+                remaining_to_timed: float | None = None
+                if presentmon_timed_stop_monotonic is not None:
+                    remaining_to_timed = max(
+                        0.0,
+                        presentmon_timed_stop_monotonic - time.monotonic(),
+                    )
+                natural_wait_ok = (
+                    remaining_to_timed is not None
+                    and remaining_to_timed
+                    <= PRESENTMON_NATURAL_WAIT_CAP_SECONDS
+                )
+                print(
+                    "[presentmon] stop_policy remaining_to_timed="
+                    f"{remaining_to_timed} natural_wait_ok={natural_wait_ok}",
+                    flush=True,
+                )
+                if natural_wait_ok:
+                    try:
+                        presentmon_process.wait(
+                            timeout=remaining_to_timed
+                            + PRESENTMON_TIMED_STOP_MARGIN_SECONDS
+                        )
+                    except subprocess.TimeoutExpired:
+                        pass
+                if presentmon_process.poll() is None:
+                    try:
+                        presentmon_process.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if presentmon_process.poll() is None:
+                    try:
+                        subprocess.run(
+                            [
+                                str(config.presentmon_cli_path),
+                                "--terminate_existing_session",
+                                "--session_name",
+                                session_name,
+                            ],
+                            capture_output=True,
+                            timeout=10.0,
+                            creationflags=getattr(
+                                subprocess, "CREATE_NO_WINDOW", 0
+                            ),
+                        )
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                    try:
+                        presentmon_process.wait(timeout=10.0)
+                    except subprocess.TimeoutExpired:
+                        _stop_presentmon_session(session_name)
+                        try:
+                            presentmon_process.wait(timeout=5.0)
+                        except subprocess.TimeoutExpired:
+                            pass
+
+            _csv_size = (
+                presentmon_csv.stat().st_size
+                if presentmon_csv.is_file()
+                else -1
+            )
+            print(
+                "[presentmon] after_stop exit="
+                f"{presentmon_process.poll()} csv_size={_csv_size}",
+                flush=True,
+            )
 
             # --terminate_on_proc_exit does not fire reliably, so the timed stop can be
             # the only exit path once the target process is gone. Wait long enough for
@@ -3038,6 +3167,7 @@ def _run_single_round_inner(
                 session_name,
                 presentmon_log,
             )
+            _ensure_presentmon_csv_ready(presentmon_csv, presentmon_log)
 
             if vram_process is not None:
                 try:

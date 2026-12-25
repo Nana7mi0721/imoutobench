@@ -16,6 +16,7 @@ BI_RGB = 0
 PW_RENDERFULLCONTENT = 0x00000002
 SW_RESTORE = 9
 SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 
@@ -342,8 +343,47 @@ class WindowFrameCapture:
         self.close()
 
 
+def make_window_topmost(window_handle: int) -> None:
+    """Keep the benchmark window above other windows so DWM composes it.
+
+    DxLib/WOLF pauses presentation while its window is occluded, and DWM does not
+    emit composition events for a fully covered window, so an automated run whose
+    foreground app (editor/console) covers the game records zero Present events.
+    Raising the window to topmost is a pure z-order change; it never touches the
+    game files or its rendering path.
+    """
+    if os.name != "nt":
+        return
+    user32 = load_windows_dll("user32")
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    hwnd_topmost = wintypes.HWND(-1)
+    user32.SetWindowPos(
+        wintypes.HWND(window_handle),
+        hwnd_topmost,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    )
+
+
 def focus_window(window_handle: int) -> None:
-    """Bring a window to the foreground so its client area is not covered."""
+    """Bring a window to the foreground so its client area is not covered.
+
+    Retries a few times with an ``AttachThreadInput`` assist, and logs the window
+    that actually holds the foreground if activation still fails, so focus-stealing
+    external programs are easy to identify from the run log.
+    """
     if os.name != "nt":
         return
     user32 = load_windows_dll("user32")
@@ -351,10 +391,65 @@ def focus_window(window_handle: int) -> None:
     user32.SetForegroundWindow.restype = wintypes.BOOL
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.ShowWindow.restype = wintypes.BOOL
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.GetWindowTextW.argtypes = [
+        wintypes.HWND,
+        wintypes.LPWSTR,
+        ctypes.c_int,
+    ]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    user32.AttachThreadInput.argtypes = [
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.BOOL,
+    ]
     handle = wintypes.HWND(window_handle)
-    user32.ShowWindow(handle, SW_RESTORE)
-    user32.SetForegroundWindow(handle)
-    time.sleep(0.2)
+    if not user32.IsWindow(handle):
+        raise WindowCaptureError("target window no longer exists")
+    for _attempt in range(3):
+        user32.ShowWindow(handle, SW_RESTORE)
+        user32.SetForegroundWindow(handle)
+        time.sleep(0.05)
+        if user32.GetForegroundWindow() == window_handle:
+            return
+        foreground = user32.GetForegroundWindow()
+        foreground_pid = wintypes.DWORD()
+        foreground_tid = user32.GetWindowThreadProcessId(
+            foreground, ctypes.byref(foreground_pid)
+        )
+        current_tid = kernel32.GetCurrentThreadId()
+        attached = bool(
+            foreground_tid
+            and user32.AttachThreadInput(current_tid, foreground_tid, True)
+        )
+        try:
+            user32.ShowWindow(handle, SW_RESTORE)
+            user32.SetForegroundWindow(handle)
+        finally:
+            if attached:
+                user32.AttachThreadInput(current_tid, foreground_tid, False)
+        time.sleep(0.1)
+        if user32.GetForegroundWindow() == window_handle:
+            return
+    foreground = user32.GetForegroundWindow()
+    title = ctypes.create_unicode_buffer(256)
+    if foreground:
+        user32.GetWindowTextW(foreground, title, 256)
+    print(
+        "[window] focus_failed: foreground "
+        f"hwnd={foreground} title={title.value!r}"
+    )
+    time.sleep(0.1)
+    make_window_topmost(window_handle)
+
 
 
 def move_window_client_to(window_handle: int, x: int, y: int) -> None:
@@ -407,3 +502,98 @@ def move_window_client_to(window_handle: int, x: int, y: int) -> None:
     ):
         raise WindowCaptureError("SetWindowPos failed for the target window")
     time.sleep(0.1)
+
+
+def resize_window_client_to(
+    window_handle: int,
+    target_width: int,
+    target_height: int,
+) -> None:
+    """Force a window's *client* area onto ``target_width`` x ``target_height``.
+
+    WOLF-family games use a fixed project resolution; on a scaled display (e.g.
+    150% DPI) the DPI-aware capture measures a larger physical client area than the
+    benchmark's 1024x576 basis, so the strict size gate rejects every round. When the
+    client area already matches, this is a no-op: an unnecessary ``SetWindowPos`` on a
+    freshly initialised shell swapchain can inject a stray ``WM_SIZE`` mid-frame.
+    Otherwise the window is resized by the current client delta (leaving the
+    non-client frame intact) and polled for up to 500 ms to converge.
+    """
+    if os.name != "nt":
+        return
+    try:
+        initial = client_rect_on_screen(window_handle)
+    except WindowCaptureError:
+        return
+    if (initial.width, initial.height) == (target_width, target_height):
+        print(
+            f"[window] resize_skipped {initial.width}x{initial.height} "
+            f"(target {target_width}x{target_height})"
+        )
+        return
+    user32 = load_windows_dll("user32")
+    user32.GetClientRect.argtypes = [
+        wintypes.HWND,
+        ctypes.POINTER(wintypes.RECT),
+    ]
+    user32.GetClientRect.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [
+        wintypes.HWND,
+        ctypes.POINTER(wintypes.RECT),
+    ]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    handle = wintypes.HWND(window_handle)
+    for _ in range(5):
+        client = wintypes.RECT()
+        if not user32.GetClientRect(handle, ctypes.byref(client)):
+            return
+        cur_w = client.right - client.left
+        cur_h = client.bottom - client.top
+        if cur_w == target_width and cur_h == target_height:
+            print(
+                f"[window] resized from {initial.width}x{initial.height} to "
+                f"{target_width}x{target_height}"
+            )
+            return
+        window = wintypes.RECT()
+        if not user32.GetWindowRect(handle, ctypes.byref(window)):
+            return
+        new_w = (window.right - window.left) + (target_width - cur_w)
+        new_h = (window.bottom - window.top) + (target_height - cur_h)
+        if not user32.SetWindowPos(
+            handle,
+            None,
+            0,
+            0,
+            new_w,
+            new_h,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        ):
+            return
+        time.sleep(0.12)
+    # Short convergence poll before the caller's strict size gate runs.
+    poll_deadline = time.monotonic() + 0.5
+    while time.monotonic() < poll_deadline:
+        final = wintypes.RECT()
+        if not user32.GetClientRect(handle, ctypes.byref(final)):
+            return
+        final_w = final.right - final.left
+        final_h = final.bottom - final.top
+        if final_w == target_width and final_h == target_height:
+            print(
+                f"[window] resized from {initial.width}x{initial.height} to "
+                f"{target_width}x{target_height}"
+            )
+            return
+        time.sleep(0.025)
+

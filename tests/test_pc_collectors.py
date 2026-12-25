@@ -23,6 +23,7 @@ from scripts.pc.presentmon_parser import (
 )
 from scripts.pc.run_pc_bench import (
     PRESENTMON_EXIT_GRACE_SECONDS,
+    PRESENTMON_FLUSH_BUFFER_SECONDS,
     PRESENTMON_STARTUP_WAIT_SECONDS,
     PRESENTMON_TIMED_STOP_MARGIN_SECONDS,
     PC_WORKLOADS,
@@ -32,6 +33,7 @@ from scripts.pc.run_pc_bench import (
     PreflightError,
     _enforce_presentmon_lost_etw_limit,
     _ensure_scripts_for_workload,
+    _ensure_presentmon_csv_ready,
     _load_target,
     _presentmon_timed_duration,
     _read_text_tail,
@@ -2849,3 +2851,43 @@ def test_capture_analysis_worker_access_violation_keeps_completed_capture(
     assert not (run_dir / "analysis_result.json").exists()
     assert not (run_dir / "run_meta.json").exists()
     assert not (run_dir / "summary_metrics.json").exists()
+
+
+def test_presentmon_flush_buffer_is_configured() -> None:
+    assert PRESENTMON_FLUSH_BUFFER_SECONDS == 0.5
+
+
+def test_ensure_presentmon_csv_ready_accepts_header_and_row(
+    tmp_path: Path,
+) -> None:
+    csv_path = tmp_path / "presentmon.csv"
+    log_path = tmp_path / "presentmon.log"
+    csv_path.write_text(
+        "Application,ProcessID\nGame.exe,123\n", encoding="utf-8"
+    )
+    log_path.write_text("Started recording.\n", encoding="utf-8")
+    _ensure_presentmon_csv_ready(csv_path, log_path)
+
+
+def test_ensure_presentmon_csv_ready_reports_log_tail_when_missing(
+    tmp_path: Path,
+) -> None:
+    log_path = tmp_path / "presentmon.log"
+    log_path.write_text(
+        "Started recording.\nStopped recording.\n", encoding="utf-8"
+    )
+    with pytest.raises(PcBenchError, match="presentmon.csv was not written") as exc:
+        _ensure_presentmon_csv_ready(tmp_path / "presentmon.csv", log_path)
+    assert "Stopped recording" in str(exc.value)
+
+
+def test_ensure_presentmon_csv_ready_rejects_header_only(
+    tmp_path: Path,
+) -> None:
+    csv_path = tmp_path / "presentmon.csv"
+    log_path = tmp_path / "presentmon.log"
+    csv_path.write_text("Application,ProcessID\n", encoding="utf-8")
+    log_path.write_text("torn down early\n", encoding="utf-8")
+    with pytest.raises(PcBenchError, match="no data rows") as exc:
+        _ensure_presentmon_csv_ready(csv_path, log_path)
+    assert "torn down early" in str(exc.value)

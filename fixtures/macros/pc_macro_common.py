@@ -513,6 +513,27 @@ class WindowsKeySink:
         self.user32.GetWindowThreadProcessId.restype = wintypes.DWORD
         self.user32.IsWindowVisible.argtypes = [wintypes.HWND]
         self.user32.IsWindowVisible.restype = wintypes.BOOL
+        self.user32.IsWindow.argtypes = [wintypes.HWND]
+        self.user32.IsWindow.restype = wintypes.BOOL
+        self.user32.GetWindowTextW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPWSTR,
+            ctypes.c_int,
+        ]
+        self.user32.GetWindowTextW.restype = ctypes.c_int
+        self.kernel32 = ctypes.windll.kernel32
+        self.kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        self.kernel32.OpenProcess.restype = wintypes.HANDLE
+        self.kernel32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        self.kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        self.kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         self.user32.EnumWindows.restype = wintypes.BOOL
         self.window_handle = _wait_for_window_handle(self._find_main_window)
 
@@ -568,6 +589,50 @@ class WindowsKeySink:
         _, handle, _ = max(candidates, key=lambda item: item[0])
         return int(handle)
 
+    def _process_exit_code(self) -> int | None:
+        """Return the target process exit code, or ``None`` while still running."""
+        from ctypes import wintypes
+
+        process_query_limited_information = 0x1000
+        still_active = 259
+        handle = self.kernel32.OpenProcess(
+            process_query_limited_information, False, self.process_id
+        )
+        if not handle:
+            return -1
+        try:
+            code = wintypes.DWORD()
+            if not self.kernel32.GetExitCodeProcess(
+                handle, ctypes.byref(code)
+            ):
+                return -1
+            return None if code.value == still_active else int(code.value)
+        finally:
+            self.kernel32.CloseHandle(handle)
+
+    def _foreground_description(self) -> str:
+        from ctypes import wintypes
+
+        foreground = self.user32.GetForegroundWindow()
+        if not foreground:
+            return "none"
+        process_id = wintypes.DWORD()
+        self.user32.GetWindowThreadProcessId(
+            foreground, ctypes.byref(process_id)
+        )
+        title = ctypes.create_unicode_buffer(256)
+        self.user32.GetWindowTextW(foreground, title, 256)
+        name = "?"
+        try:
+            import psutil
+
+            name = psutil.Process(process_id.value).name()
+        except Exception:  # noqa: BLE001 - best-effort diagnostics only
+            pass
+        return (
+            f"pid={process_id.value} name={name} title={title.value!r}"
+        )
+
     def _client_size(self) -> tuple[int, int]:
         from ctypes import wintypes
 
@@ -582,34 +647,52 @@ class WindowsKeySink:
         from ctypes import wintypes
 
         handle = wintypes.HWND(self.window_handle)
-        self.user32.SetForegroundWindow(handle)
-        time.sleep(0.15)
-        if self.user32.GetForegroundWindow() == self.window_handle:
-            return
-        foreground = self.user32.GetForegroundWindow()
-        foreground_pid = wintypes.DWORD()
-        foreground_tid = self.user32.GetWindowThreadProcessId(
-            foreground, ctypes.byref(foreground_pid)
-        )
-        current_tid = ctypes.windll.kernel32.GetCurrentThreadId()
-        attached = bool(
-            foreground_tid
-            and self.user32.AttachThreadInput(
-                current_tid, foreground_tid, True
-            )
-        )
-        try:
+        for _attempt in range(3):
             self.user32.ShowWindow(handle, 9)
             self.user32.BringWindowToTop(handle)
             self.user32.SetForegroundWindow(handle)
-        finally:
-            if attached:
-                self.user32.AttachThreadInput(
-                    current_tid, foreground_tid, False
+            time.sleep(0.05)
+            if self.user32.GetForegroundWindow() == self.window_handle:
+                return
+            foreground = self.user32.GetForegroundWindow()
+            foreground_pid = wintypes.DWORD()
+            foreground_tid = self.user32.GetWindowThreadProcessId(
+                foreground, ctypes.byref(foreground_pid)
+            )
+            current_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+            attached = bool(
+                foreground_tid
+                and self.user32.AttachThreadInput(
+                    current_tid, foreground_tid, True
                 )
-        time.sleep(0.15)
+            )
+            try:
+                self.user32.ShowWindow(handle, 9)
+                self.user32.BringWindowToTop(handle)
+                self.user32.SetForegroundWindow(handle)
+            finally:
+                if attached:
+                    self.user32.AttachThreadInput(
+                        current_tid, foreground_tid, False
+                    )
+            time.sleep(0.1)
+            if self.user32.GetForegroundWindow() == self.window_handle:
+                return
 
     def ensure_ready(self) -> None:
+        from ctypes import wintypes
+
+        if not self.user32.IsWindow(wintypes.HWND(self.window_handle)):
+            raise PcMacroError(
+                "target window handle is no longer valid (window destroyed "
+                "before input)"
+            )
+        exit_code = self._process_exit_code()
+        if exit_code is not None:
+            raise PcMacroError(
+                "target process exited before input was sent "
+                f"(pid {self.process_id}, exit code {exit_code})"
+            )
         width, height = self._client_size()
         if (width, height) != (
             self.expected_width,
@@ -625,7 +708,8 @@ class WindowsKeySink:
         if self.user32.GetForegroundWindow() != self.window_handle:
             raise PcMacroError(
                 "target window cannot be made foreground; refusing to send "
-                "input to another application"
+                "input to another application (foreground is "
+                f"{self._foreground_description()})"
             )
 
     def send_key(self, name: str) -> None:
