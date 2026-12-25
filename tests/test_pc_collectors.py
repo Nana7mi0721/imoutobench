@@ -1522,7 +1522,9 @@ def test_pc_run_single_round_enforces_etw_gate_and_records_count(
         runner, "_ensure_no_running_presentmon_sessions", lambda: None
     )
     monkeypatch.setattr(
-        runner, "_position_target_window", lambda process: None
+        runner,
+        "_position_target_window",
+        lambda process, width=None, height=None: None,
     )
     monkeypatch.setattr(
         runner, "_terminate_process_tree", lambda process, grace: None
@@ -2891,3 +2893,112 @@ def test_ensure_presentmon_csv_ready_rejects_header_only(
     with pytest.raises(PcBenchError, match="no data rows") as exc:
         _ensure_presentmon_csv_ready(csv_path, log_path)
     assert "torn down early" in str(exc.value)
+
+
+
+def test_pc_position_target_window_resizes_verifies_and_topmost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as runner
+
+    events: list[tuple] = []
+    monkeypatch.setattr(
+        runner, "find_main_window", lambda pid, timeout_seconds=60.0: 99
+    )
+    monkeypatch.setattr(
+        runner,
+        "resize_window_client_to",
+        lambda h, w, hh: events.append(("resize", h, w, hh)),
+    )
+    monkeypatch.setattr(
+        runner,
+        "client_rect_on_screen",
+        lambda h: SimpleNamespace(width=1024, height=576),
+    )
+    monkeypatch.setattr(
+        runner,
+        "move_window_client_to",
+        lambda h, x, y: events.append(("move", h, x, y)),
+    )
+    monkeypatch.setattr(
+        runner, "make_window_topmost", lambda h: events.append(("topmost", h))
+    )
+
+    runner._position_target_window(SimpleNamespace(pid=7), 1024, 576)
+    assert events == [
+        ("resize", 99, 1024, 576),
+        ("move", 99, 0, 0),
+        ("topmost", 99),
+    ]
+
+
+def test_pc_position_target_window_rejects_mismatch_after_resize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import scripts.pc.run_pc_bench as runner
+
+    events: list[tuple] = []
+    monkeypatch.setattr(
+        runner, "find_main_window", lambda pid, timeout_seconds=60.0: 99
+    )
+    monkeypatch.setattr(
+        runner,
+        "resize_window_client_to",
+        lambda h, w, hh: events.append(("resize", h, w, hh)),
+    )
+    monkeypatch.setattr(
+        runner,
+        "client_rect_on_screen",
+        lambda h: SimpleNamespace(width=1280, height=720),
+    )
+    monkeypatch.setattr(
+        runner,
+        "move_window_client_to",
+        lambda h, x, y: events.append(("move", h, x, y)),
+    )
+
+    with pytest.raises(PcBenchError, match="after resize"):
+        runner._position_target_window(SimpleNamespace(pid=7), 1024, 576)
+    assert events == [("resize", 99, 1024, 576)]
+
+
+def test_pc_park_cursor_lands_outside_client_bottom_right(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.pc import calibrate_pc_references, latency_capture
+    from scripts.pc.window_capture import WindowRect
+
+    for module, fn in (
+        (latency_capture, latency_capture._park_cursor_outside),
+        (calibrate_pc_references, calibrate_pc_references._park_cursor),
+    ):
+        placed: list[tuple[int, int]] = []
+
+        class _Call:
+            def __init__(self, callback) -> None:
+                self.callback = callback
+
+            def __call__(self, *args):
+                return self.callback(*args)
+
+        fake_u32 = type("U32", (), {})()
+        fake_u32.GetSystemMetrics = _Call(
+            lambda index: 2560 if index == 0 else 1600
+        )
+        fake_u32.SetCursorPos = _Call(
+            lambda x, y: placed.append((x, y)) or True
+        )
+        monkeypatch.setattr(
+            module, "load_windows_dll", lambda name: fake_u32
+        )
+        rect = WindowRect(left=0, top=0, width=1024, height=576)
+        fn(rect)
+        assert len(placed) == 1
+        x, y = placed[0]
+        assert x > rect.left + rect.width
+        assert y > rect.top + rect.height
+        assert (x, y) == (1048, 600)

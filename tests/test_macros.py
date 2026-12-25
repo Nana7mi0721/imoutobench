@@ -876,3 +876,172 @@ def test_pc_key_steps_verify_foreground_sink_for_every_key() -> None:
             sink=sink,
             sleep=sleeps.append,
         )
+
+
+
+class _StubFunc:
+    """Plain Python callable that accepts ctypes-style .argtypes/.restype."""
+
+    def __init__(self, fn=None) -> None:
+        self.fn = fn
+        self.calls: list[tuple] = []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        return self.fn(*args) if self.fn is not None else True
+
+
+def test_pc_click_d2_event_stamped_after_hover_before_mouse_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+
+    def _client_to_screen(hwnd, ref) -> bool:
+        ref._obj.x = 10
+        ref._obj.y = 20
+        order.append("client_to_screen")
+        return True
+
+    fake_user32 = type("U32", (), {})()
+    fake_user32.ClientToScreen = _StubFunc(_client_to_screen)
+    fake_user32.SetCursorPos = _StubFunc(
+        lambda x, y: order.append("cursor") or True
+    )
+    fake_user32.mouse_event = _StubFunc(
+        lambda flags, *_: order.append(f"mouse:{hex(flags)}")
+    )
+
+    sink = WindowsKeySink.__new__(WindowsKeySink)
+    sink.user32 = fake_user32
+    sink.window_handle = 1234
+    sink.expected_width = 1024
+    sink.expected_height = 576
+    sink.ensure_ready = lambda: order.append("ready")
+    monkeypatch.setattr(
+        pc_macro_common.time,
+        "sleep",
+        lambda s: order.append(f"sleep:{s}"),
+    )
+
+    events: list[tuple[str, str]] = []
+
+    def _record(name: str, label: str) -> None:
+        events.append((name, label))
+        order.append("STAMP")
+
+    execute_pc_steps(
+        [
+            {
+                "action": "click",
+                "at": [0.5, 0.5],
+                "d2_event": "save_load",
+                "label": "click slot 1",
+            }
+        ],
+        sink=sink,
+        sleep=lambda _: None,
+        event_callback=_record,
+    )
+
+    assert events == [("save_load", "click slot 1")]
+    stamp_idx = order.index("STAMP")
+    assert order.count("STAMP") == 1
+    assert order[stamp_idx - 1] == "sleep:0.25"
+    assert order[stamp_idx + 1] == "mouse:0x2"
+    assert order.index("cursor") < stamp_idx
+
+
+@pytest.mark.parametrize(
+    "key_name,expected_flag",
+    [("RIGHT", 0x0001), ("UP", 0x0001), ("Z", 0), ("ENTER", 0)],
+)
+def test_pc_keybd_event_d2_stamp_and_extended_flags(
+    monkeypatch: pytest.MonkeyPatch, key_name: str, expected_flag: int
+) -> None:
+    monkeypatch.setenv("IMB_ENGINE_ID", "wolf_original")
+    order: list = []
+
+    fake_user32 = type("U32", (), {})()
+    fake_user32.keybd_event = _StubFunc(
+        lambda vk, sc, flags, extra: order.append(("kbd", vk, sc, flags))
+    )
+
+    sink = WindowsKeySink.__new__(WindowsKeySink)
+    sink.user32 = fake_user32
+    sink.window_handle = 1234
+    sink.ensure_ready = lambda: order.append(("ready",))
+    monkeypatch.setattr(pc_macro_common.time, "sleep", lambda _: None)
+
+    execute_pc_steps(
+        [
+            {
+                "action": "key",
+                "name": key_name,
+                "d2_event": "save_load",
+                "label": "press",
+            }
+        ],
+        sink=sink,
+        sleep=lambda _: None,
+        event_callback=lambda e, l: order.append(("stamp",)),
+    )
+
+    tags = [item[0] for item in order]
+    stamp_idx = tags.index("stamp")
+    assert tags.count("stamp") == 1
+    assert tags[stamp_idx + 1] == "kbd"
+    key_calls = [item for item in order if item[0] == "kbd"]
+    assert [item[3] for item in key_calls] == [
+        expected_flag,
+        expected_flag | 0x0002,
+    ]
+
+
+def test_pc_post_message_d2_stamp_before_key_down_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IMB_ENGINE_ID", "imouto_life_monochrome")
+    order: list = []
+
+    fake_user32 = type("U32", (), {})()
+    fake_user32.PostMessageW = _StubFunc(
+        lambda hwnd, msg, wparam, lparam: order.append(("msg", msg)) or True
+    )
+
+    sink = WindowsKeySink.__new__(WindowsKeySink)
+    sink.user32 = fake_user32
+    sink.window_handle = 1234
+    sink.ensure_ready = lambda: order.append(("ready",))
+    monkeypatch.setattr(pc_macro_common.time, "sleep", lambda _: None)
+
+    execute_pc_steps(
+        [{"action": "key", "name": "ENTER", "d2_event": "night_ui_open"}],
+        sink=sink,
+        sleep=lambda _: None,
+        event_callback=lambda e, l: order.append(("stamp",)),
+    )
+
+    tags = [item[0] for item in order]
+    stamp_idx = tags.index("stamp")
+    assert tags.count("stamp") == 1
+    assert order[stamp_idx + 1] == ("msg", 0x0100)
+    assert ("msg", 0x0101) in order[stamp_idx + 2 :]
+
+
+def test_pc_legacy_sink_without_hook_stamps_once_after_ready() -> None:
+    order: list[str] = []
+
+    class _LegacySink:
+        def ensure_ready(self) -> None:
+            order.append("ready")
+
+        def click(self, x: float, y: float) -> None:
+            order.append("click")
+
+    execute_pc_steps(
+        [{"action": "click", "at": [0.25, 0.5], "d2_event": "save_load"}],
+        sink=_LegacySink(),
+        sleep=lambda _: None,
+        event_callback=lambda e, l: order.append("stamp"),
+    )
+    assert order == ["ready", "stamp", "click"]

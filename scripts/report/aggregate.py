@@ -1021,6 +1021,15 @@ def evaluate_scores(
                     continue
                 assert baseline_value is not None
                 assert candidate_value is not None
+                effective_target_fps = (
+                    baseline_fps
+                    if baseline_fps is not None
+                    else (
+                        candidate_fps
+                        if candidate_fps is not None
+                        else float(metric_config.get("target_fps", 60.0))
+                    )
+                )
                 score = calculate_metric_score(
                     baseline_value,
                     candidate_value,
@@ -1031,7 +1040,7 @@ def evaluate_scores(
                     score_cap=score_cap,
                     baseline_pace=baseline_pace,
                     candidate_pace=candidate_pace,
-                    target_fps=float(metric_config.get("target_fps", 60.0)),
+                    target_fps=effective_target_fps,
                 )
                 detail = {
                     "id": str(metric_config["id"]),
@@ -1042,7 +1051,7 @@ def evaluate_scores(
                     "delta": float(metric_config["delta"]),
                     "gamma": float(metric_config["gamma"]),
                     "pace_metric": metric_config.get("pace_metric"),
-                    "target_fps": metric_config.get("target_fps"),
+                    "target_fps": effective_target_fps,
                     "baseline_value": baseline_value,
                     "candidate_value": candidate_value,
                     "baseline_pace": baseline_pace,

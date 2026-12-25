@@ -768,10 +768,21 @@ def start_cold_start_tti_capture(
 def _park_cursor_outside(rect: WindowRect) -> None:
     """Move the pointer off the client area so it cannot alter the frames."""
     user32 = load_windows_dll("user32")
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
     set_cursor_position = user32.SetCursorPos
     set_cursor_position.argtypes = [ctypes.c_int, ctypes.c_int]
     set_cursor_position.restype = wintypes.BOOL
-    set_cursor_position(max(0, rect.left - 24), max(0, rect.top - 24))
+    screen_width = int(user32.GetSystemMetrics(0))
+    screen_height = int(user32.GetSystemMetrics(1))
+    x = rect.left + rect.width + 24
+    y = rect.top + rect.height + 24
+    if x >= screen_width or y >= screen_height:
+        x, y = rect.left - 24, rect.top - 24
+    set_cursor_position(
+        min(max(0, x), max(0, screen_width - 1)),
+        min(max(0, y), max(0, screen_height - 1)),
+    )
 
 
 class _TimerResolution:

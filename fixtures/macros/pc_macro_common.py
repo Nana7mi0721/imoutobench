@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import inspect
 import json
 import math
 import os
@@ -27,13 +28,28 @@ class KeySink(Protocol):
     def ensure_ready(self) -> None:
         ...
 
-    def send_key(self, name: str) -> None:
+    def send_key(
+        self,
+        name: str,
+        *,
+        before_input: Callable[[], None] | None = None,
+    ) -> None:
         ...
 
-    def click(self, normalized_x: float, normalized_y: float) -> None:
+    def click(
+        self,
+        normalized_x: float,
+        normalized_y: float,
+        *,
+        before_input: Callable[[], None] | None = None,
+    ) -> None:
         ...
 
-    def right_click(self) -> None:
+    def right_click(
+        self,
+        *,
+        before_input: Callable[[], None] | None = None,
+    ) -> None:
         ...
 
     def capture_frame(self) -> Any:
@@ -306,6 +322,29 @@ def _normalize_client_position(value: Any, label: str) -> tuple[float, float]:
     return normalized_x, normalized_y
 
 
+def _invoke_input_action(
+    method: Callable[..., Any],
+    args: tuple[Any, ...],
+    before_input: Callable[[], None] | None,
+) -> None:
+    if before_input is None:
+        method(*args)
+        return
+    try:
+        parameters = inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    accepts_hook = "before_input" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    if accepts_hook:
+        method(*args, before_input=before_input)
+    else:
+        before_input()
+        method(*args)
+
+
 def execute_steps(
     steps: Sequence[Mapping[str, Any]],
     *,
@@ -319,28 +358,42 @@ def execute_steps(
     for index, step in enumerate(steps):
         label = str(step.get("label") or f"step {index + 1}")
         d2_event = step.get("d2_event")
+        before_input: Callable[[], None] | None = None
         if (
             isinstance(d2_event, str)
             and d2_event.strip()
             and event_callback is not None
         ):
-            # The D2 latency clock starts before the triggering input is
-            # delivered, so the event has to be stamped first.
-            event_callback(d2_event.strip(), label)
+            # D2 clock must start at trigger-input delivery, after cursor
+            # placement and the pointer-settle delay, identically for key and
+            # click actions. Falls back to stamping just before the sink call
+            # for third-party sinks that do not expose before_input.
+            event_name = d2_event.strip()
+            event_label = label
+
+            def stamp_input(
+                _event: str = event_name, _label: str = event_label
+            ) -> None:
+                if event_callback is not None:
+                    event_callback(_event, _label)
+
+            before_input = stamp_input
         action = step.get("action")
         if action == "key":
             key_name = _normalize_key_name(step.get("name"), label)
             sink.ensure_ready()
-            sink.send_key(key_name)
+            _invoke_input_action(sink.send_key, (key_name,), before_input)
         elif action == "click":
             normalized_x, normalized_y = _normalize_client_position(
                 step.get("at"), label
             )
             sink.ensure_ready()
-            sink.click(normalized_x, normalized_y)
+            _invoke_input_action(
+                sink.click, (normalized_x, normalized_y), before_input
+            )
         elif action == "right_click":
             sink.ensure_ready()
-            sink.right_click()
+            _invoke_input_action(sink.right_click, (), before_input)
         elif action == "sleep":
             seconds = step.get("seconds")
             if (
@@ -712,7 +765,12 @@ class WindowsKeySink:
                 f"{self._foreground_description()})"
             )
 
-    def send_key(self, name: str) -> None:
+    def send_key(
+        self,
+        name: str,
+        *,
+        before_input: Callable[[], None] | None = None,
+    ) -> None:
         from ctypes import wintypes
 
         self.ensure_ready()
@@ -766,9 +824,12 @@ class WindowsKeySink:
                 wintypes.DWORD,
                 ctypes.c_void_p,
             ]
-            keybd_event(virtual_key, scan_code, 0, 0)
+            flags = 0x0001 if extended else 0
+            if before_input is not None:
+                before_input()
+            keybd_event(virtual_key, scan_code, flags, 0)
             time.sleep(0.05)
-            keybd_event(virtual_key, scan_code, 0x0002, 0)
+            keybd_event(virtual_key, scan_code, flags | 0x0002, 0)
             time.sleep(0.05)
             return
         down_lparam = 1 | (scan_code << 16)
@@ -783,6 +844,8 @@ class WindowsKeySink:
             wintypes.LPARAM,
         ]
         post_message.restype = wintypes.BOOL
+        if before_input is not None:
+            before_input()
         if not post_message(
             wintypes.HWND(self.window_handle), 0x0100, virtual_key, down_lparam
         ):
@@ -794,7 +857,13 @@ class WindowsKeySink:
             raise PcMacroError(f"PostMessage failed for key up {name}")
         time.sleep(0.04)
 
-    def click(self, normalized_x: float, normalized_y: float) -> None:
+    def click(
+        self,
+        normalized_x: float,
+        normalized_y: float,
+        *,
+        before_input: Callable[[], None] | None = None,
+    ) -> None:
         from ctypes import wintypes
 
         self.ensure_ready()
@@ -812,6 +881,8 @@ class WindowsKeySink:
         # WOLF RPG Editor polls the pointer position slowly; pressing the
         # button in the same tick as SetCursorPos clicks the previous location.
         time.sleep(0.25)
+        if before_input is not None:
+            before_input()
         self.user32.mouse_event(0x0002, 0, 0, 0, 0)
         time.sleep(0.03)
         self.user32.mouse_event(0x0004, 0, 0, 0, 0)
@@ -827,8 +898,12 @@ class WindowsKeySink:
         ) as capture:
             return capture.grab().copy()
 
-    def right_click(self) -> None:
+    def right_click(
+        self, *, before_input: Callable[[], None] | None = None
+    ) -> None:
         self.ensure_ready()
+        if before_input is not None:
+            before_input()
         self.user32.mouse_event(0x0008, 0, 0, 0, 0)
         time.sleep(0.03)
         self.user32.mouse_event(0x0010, 0, 0, 0, 0)

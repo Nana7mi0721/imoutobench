@@ -53,9 +53,11 @@ from scripts.pc.latency_capture import (  # noqa: E402
 )
 from scripts.pc.window_capture import (  # noqa: E402
     WindowCaptureError,
+    client_rect_on_screen,
     find_main_window,
     make_window_topmost,
     move_window_client_to,
+    resize_window_client_to,
 )
 from scripts.pc.storage_probe import (  # noqa: E402
     StorageProbeError,
@@ -2594,15 +2596,28 @@ def _run_d2_sub_pass(
         raise PcBenchError(str(exc)) from exc
 
 
-def _position_target_window(process: subprocess.Popen[Any]) -> None:
-    """Keep the whole client area inside the visible desktop.
+def _position_target_window(
+    process: subprocess.Popen[Any],
+    target_width: int,
+    target_height: int,
+) -> None:
+    """Size the client area to target and keep it visible and topmost.
 
     Pointer based macro steps are clamped by the window manager when the
     window hangs below the desktop, which would silently move the click
-    target away from the calibrated element.
+    target away from the calibrated element. The macro ready-gate also
+    rejects any client size other than the configured width x height.
     """
     try:
         window_handle = find_main_window(process.pid, timeout_seconds=60.0)
+        resize_window_client_to(window_handle, target_width, target_height)
+        rect = client_rect_on_screen(window_handle)
+        if (rect.width, rect.height) != (target_width, target_height):
+            raise PcBenchError(
+                f"target client area is {rect.width}x{rect.height} after "
+                f"resize; expected {target_width}x{target_height} for macro "
+                "input"
+            )
         move_window_client_to(window_handle, 0, 0)
         make_window_topmost(window_handle)
     except WindowCaptureError as exc:
@@ -2870,7 +2885,11 @@ def _run_single_round_inner(
                     cwd=str(target.executable_path.parent),
                     env=target_environment(target),
                 )
-                _position_target_window(target_process)
+                _position_target_window(
+                    target_process,
+                    config.window_width,
+                    config.window_height,
+                )
                 sampler = ProcessTreeSampler(target_process.pid)
                 sampler.prime()
                 if prepare_script is not None:

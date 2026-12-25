@@ -877,3 +877,88 @@ def test_mode_metadata_consistent_target_fps_passes_and_absence_is_compatible(
     without_metadata = load_runs(no_metadata_dir)
     assert aggregate_records(without_metadata)
     assert aggregate_records(sample_runs)
+
+
+
+def _rpt01_aggregate(
+    engine_id: str, target_fps: float | None, avg_fps: float
+) -> dict:
+    aggregate = {
+        "platform_group": "pc",
+        "engine_id": engine_id,
+        "workload_id": "S3b",
+        "metrics": {"frame_pacing.avg_fps": {"median": avg_fps}},
+    }
+    if target_fps is not None:
+        aggregate["target_fps"] = target_fps
+    return aggregate
+
+
+def _rpt01_config() -> dict:
+    return {
+        "score_floor": 25.0,
+        "score_cap": 400.0,
+        "scoring_version": "2.1",
+        "baseline_engines": {"pc": "wolf_original"},
+        "candidate_engine_id": "imouto_life_monochrome",
+        "groups": {
+            "pc": {
+                "weights": {"fps": 1.0},
+                "subscores": {
+                    "fps": {
+                        "label_zh": "帧率",
+                        "label_en": "FPS",
+                        "weight": 1.0,
+                        "metrics": [
+                            {
+                                "id": "avg_fps_ratio",
+                                "workload_id": "S3b",
+                                "metric": "frame_pacing.avg_fps",
+                                "pace_metric": "frame_pacing.avg_fps",
+                                "direction": "higher",
+                                "mode": "ratio_deficit",
+                                "delta": 0.1,
+                                "gamma": 1.0,
+                                "target_fps": 60.0,
+                            }
+                        ],
+                    }
+                },
+            }
+        },
+    }
+
+
+def test_rpt01_scoring_uses_batch_target_fps_not_weight_file_60() -> None:
+    aggregates = [
+        _rpt01_aggregate("wolf_original", 120.0, 118.0),
+        _rpt01_aggregate("imouto_life_monochrome", 120.0, 112.0),
+    ]
+    scores = evaluate_scores(aggregates, _rpt01_config())
+    metric = scores[0]["subscores"]["fps"]["metrics"][0]
+    assert metric["target_fps"] == 120.0
+    expected = calculate_metric_score(
+        118.0,
+        112.0,
+        mode="ratio_deficit",
+        delta=0.1,
+        gamma=1.0,
+        score_floor=25.0,
+        score_cap=400.0,
+        baseline_pace=118.0,
+        candidate_pace=112.0,
+        target_fps=120.0,
+    )
+    assert metric["score"] == pytest.approx(expected.score)
+    assert metric["score"] < 100.0
+
+
+def test_rpt01_scoring_falls_back_to_config_target_fps_when_missing() -> None:
+    aggregates = [
+        _rpt01_aggregate("wolf_original", None, 118.0),
+        _rpt01_aggregate("imouto_life_monochrome", None, 112.0),
+    ]
+    scores = evaluate_scores(aggregates, _rpt01_config())
+    metric = scores[0]["subscores"]["fps"]["metrics"][0]
+    assert metric["target_fps"] == 60.0
+    assert metric["score"] == pytest.approx(100.0)

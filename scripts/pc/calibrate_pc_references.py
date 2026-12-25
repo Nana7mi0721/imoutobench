@@ -8,7 +8,7 @@ import sys
 import time
 from ctypes import wintypes
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import cv2
 
@@ -71,14 +71,33 @@ class _CapturingSink:
     def ensure_ready(self) -> None:
         self.inner.ensure_ready()
 
-    def send_key(self, name: str) -> None:
-        self.inner.send_key(name)
+    def send_key(
+        self,
+        name: str,
+        *,
+        before_input: Callable[[], None] | None = None,
+    ) -> None:
+        macro_common._invoke_input_action(
+            self.inner.send_key, (name,), before_input
+        )
 
-    def click(self, normalized_x: float, normalized_y: float) -> None:
-        self.inner.click(normalized_x, normalized_y)
+    def click(
+        self,
+        normalized_x: float,
+        normalized_y: float,
+        *,
+        before_input: Callable[[], None] | None = None,
+    ) -> None:
+        macro_common._invoke_input_action(
+            self.inner.click, (normalized_x, normalized_y), before_input
+        )
 
-    def right_click(self) -> None:
-        self.inner.right_click()
+    def right_click(
+        self, *, before_input: Callable[[], None] | None = None
+    ) -> None:
+        macro_common._invoke_input_action(
+            self.inner.right_click, (), before_input
+        )
 
     def capture_frame(self) -> Any:
         return self.capture.grab().copy()
@@ -209,10 +228,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _park_cursor(rect) -> None:
     user32 = load_windows_dll("user32")
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
     set_cursor_position = user32.SetCursorPos
     set_cursor_position.argtypes = [ctypes.c_int, ctypes.c_int]
     set_cursor_position.restype = wintypes.BOOL
-    set_cursor_position(max(0, rect.left - 24), max(0, rect.top - 24))
+    screen_width = int(user32.GetSystemMetrics(0))
+    screen_height = int(user32.GetSystemMetrics(1))
+    x = rect.left + rect.width + 24
+    y = rect.top + rect.height + 24
+    if x >= screen_width or y >= screen_height:
+        x, y = rect.left - 24, rect.top - 24
+    set_cursor_position(
+        min(max(0, x), max(0, screen_width - 1)),
+        min(max(0, y), max(0, screen_height - 1)),
+    )
 
 
 if __name__ == "__main__":
