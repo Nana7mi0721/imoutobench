@@ -798,3 +798,127 @@ class _FakeWorkload:
     d2 = D2WorkloadSettings(
         kind="save_load", record_seconds=20.0, consecutive_frames=3
     )
+
+
+def test_capture_d2_latency_timeout_saves_last_observed_frame(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy as np
+    import scripts.pc.latency_capture as latency_capture_module
+
+    class _FakeProcess:
+        pid = 4321
+        returncode = None
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            return None
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    class _FakeRecorder:
+        def __init__(
+            self, capture: object, settings: object, **kwargs: object
+        ) -> None:
+            self.detection = None
+            self.error = None
+            self.frames_examined = 42
+            self.first_frame_monotonic_ns = time.monotonic_ns()
+            self.detected_frame = None
+            self.measured_fps = 60.0
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            return None
+
+    fake_img = np.full((8, 8, 3), 127, dtype=np.uint8)
+
+    class _FakeCapture:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            return None
+
+        def grab(self):
+            return fake_img
+
+        def close(self) -> None:
+            return None
+
+    class _FakeTimerResolution:
+        def __enter__(self) -> "_FakeTimerResolution":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        latency_capture_module, "enable_dpi_awareness", lambda: None
+    )
+    monkeypatch.setattr(
+        latency_capture_module.subprocess, "Popen", lambda *a, **k: _FakeProcess()
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "_wait_for_window", lambda process, timeout: 100
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "client_rect_on_screen",
+        lambda handle: WindowRect(0, 0, 1024, 576),
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "move_window_client_to", lambda *args: None
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "make_window_topmost", lambda *args: None
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "_park_cursor_outside", lambda rect: None
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "WindowFrameCapture", _FakeCapture
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "WindowLatencyRecorder", _FakeRecorder
+    )
+    monkeypatch.setattr(
+        latency_capture_module, "_TimerResolution", _FakeTimerResolution
+    )
+
+    settings = PcD2Settings(
+        kind="night_ui_open",
+        reference_image=tmp_path / "reference.png",
+        record_seconds=5.0,
+        roi=Roi(x=0, y=0, width=4, height=4),
+        mse_threshold=100.0,
+        ssim_threshold=0.98,
+        consecutive_frames=3,
+    )
+    out_dir = tmp_path / "out"
+    with pytest.raises(
+        LatencyCaptureError,
+        match="no 3-frame stable reference run was detected within 0.05s",
+    ) as exc_info:
+        capture_d2_latency(
+            kind="night_ui_open",
+            settings=settings,
+            target_command=["Game.exe"],
+            target_cwd=tmp_path,
+            target_env=None,
+            prepare_command=None,
+            prepare_environment_factory=None,
+            event_file=tmp_path / "d2_event.json",
+            event_name="night_ui_open",
+            window_timeout_seconds=1.0,
+            detection_timeout_seconds=0.05,
+            expected_client_size=(1024, 576),
+            output_dir=out_dir,
+        )
+    failure_png = out_dir / "d2_failure_frame.png"
+    assert failure_png.is_file()
+    assert str(failure_png) in str(exc_info.value)
+    loaded = cv2.imread(str(failure_png))
+    assert loaded is not None and loaded.shape[:2] == (8, 8)

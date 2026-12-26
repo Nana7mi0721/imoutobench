@@ -1026,10 +1026,23 @@ def capture_d2_latency(
             timer_resolution.__exit__()
         frames_examined = recorder.frames_examined
         if detection is None:
-            raise LatencyCaptureError(
+            timeout_message = (
                 f"no {settings.consecutive_frames}-frame stable reference run "
                 f"was detected within {detection_timeout_seconds:g}s"
             )
+            full_cap = artifact_capture if artifact_capture is not None else capture
+            try:
+                last_frame = full_cap.grab().copy()
+                failure_frame_path = output_dir / "d2_failure_frame.png"
+                if cv2.imwrite(str(failure_frame_path), last_frame):
+                    timeout_message += (
+                        f" (last observed frame saved to {failure_frame_path})"
+                    )
+            except Exception as frame_exc:  # noqa: BLE001 - keep primary timeout error
+                timeout_message += (
+                    f" (failed to save last observed frame: {frame_exc})"
+                )
+            raise LatencyCaptureError(timeout_message)
         if event_ns is None:
             raise LatencyCaptureError("D2 event timestamp is unavailable")
         if detection.monotonic_ns < event_ns:
