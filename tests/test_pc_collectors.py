@@ -3002,3 +3002,139 @@ def test_pc_park_cursor_lands_outside_client_bottom_right(
         assert x > rect.left + rect.width
         assert y > rect.top + rect.height
         assert (x, y) == (1048, 600)
+
+
+def _make_fake_psutil_process(
+    monkeypatch: pytest.MonkeyPatch,
+    full_info_factory,
+    pws_bytes: int = 120 * 1024 * 1024,
+):
+    from types import SimpleNamespace
+    import scripts.pc.run_pc_bench as runner
+
+    class _FakeProc:
+        def __init__(self, pid: int = 1234) -> None:
+            self.pid = pid
+
+        def children(self, recursive: bool = True):
+            return []
+
+        def memory_full_info(self):
+            return full_info_factory()
+
+        def cpu_times(self):
+            return SimpleNamespace(user=1.0, system=0.5)
+
+    monkeypatch.setattr(runner.psutil, "cpu_count", lambda logical=True: 8)
+    monkeypatch.setattr(runner.psutil, "Process", lambda pid: _FakeProc(int(pid)))
+    monkeypatch.setattr(runner, "_private_working_set_bytes", lambda pid: pws_bytes)
+    monkeypatch.setattr(runner.time, "monotonic", iter([100.0, 100.5]).__next__)
+    return runner
+
+
+def test_process_tree_sampler_uses_shared0_for_private_working_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    mb = 1024 * 1024
+    runner = _make_fake_psutil_process(
+        monkeypatch,
+        lambda: SimpleNamespace(uss=999 * mb, private=165 * mb, pagefile=180 * mb),
+        pws_bytes=120 * mb,
+    )
+    sample = runner.ProcessTreeSampler(1234).sample(0.5)
+
+    assert sample.private_working_set_mb == pytest.approx(120.0)
+    assert sample.private_bytes_mb == pytest.approx(165.0)
+    assert sample.commit_size_mb == pytest.approx(180.0)
+
+    metrics, diag = runner._resource_metrics([sample])
+    assert metrics["ram_or_pss_median_mb"] == pytest.approx(120.0)
+    assert metrics["ram_or_pss_peak_mb"] == pytest.approx(120.0)
+    assert diag["ram_metric_source"] == "win32_working_set_shared0_pages"
+    assert diag["ram_private_bytes_med_mb"] == pytest.approx(165.0)
+    assert diag["ram_private_bytes_peak_mb"] == pytest.approx(165.0)
+
+
+def test_private_working_set_pages_parser_excludes_shareable_pages() -> None:
+    from scripts.pc import run_pc_bench as runner
+
+    def word(shared: int, sc: int) -> int:
+        return ((shared & 1) << 8) | ((sc & 7) << 5)
+
+    words = [word(0, 1), word(1, 1), word(1, 2), word(0, 3), word(0, 0)]
+    assert runner._private_working_set_pages_from_words(words) == 3
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["missing_private", "none_private", "full_info_exception", "pws_error"],
+)
+def test_process_tree_sampler_memory_metric_failures_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    from types import SimpleNamespace
+
+    mb = 1024 * 1024
+    if mode == "missing_private":
+        factory = lambda: SimpleNamespace(pagefile=20 * mb)
+    elif mode == "none_private":
+        factory = lambda: SimpleNamespace(private=None, pagefile=20 * mb)
+    elif mode == "full_info_exception":
+        def factory():
+            raise RuntimeError("memory query failed")
+    else:
+        factory = lambda: SimpleNamespace(private=165 * mb, pagefile=180 * mb)
+
+    runner = _make_fake_psutil_process(monkeypatch, factory)
+    if mode == "pws_error":
+        def raise_pws(pid: int) -> int:
+            raise PcBenchError("working set query failed")
+        monkeypatch.setattr(runner, "_private_working_set_bytes", raise_pws)
+    sampler = runner.ProcessTreeSampler(1234)
+    with pytest.raises(PcBenchError):
+        sampler.sample(0.5)
+
+
+def test_process_samples_csv_appends_private_bytes_and_reads_legacy(
+    tmp_path: Path,
+) -> None:
+    from scripts.pc import run_pc_bench as runner
+
+    new_csv = tmp_path / "new.csv"
+    sample = runner.ProcessTreeSample(
+        elapsed_seconds=3.0,
+        timestamp_utc="2026-12-26T00:00:00Z",
+        pids=(1234,),
+        private_working_set_mb=120.0,
+        commit_size_mb=180.0,
+        normalized_cpu_pct=2.5,
+        private_bytes_mb=165.5,
+    )
+    runner._write_process_samples_csv(new_csv, [sample])
+    with new_csv.open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert list(rows[0].keys())[-1] == "private_bytes_mb"
+    assert rows[0]["private_bytes_mb"] == f"{165.5:.6f}"
+
+    loaded = runner._read_process_samples_csv(new_csv)
+    assert len(loaded) == 1
+    assert loaded[0].private_working_set_mb == pytest.approx(120.0)
+    assert loaded[0].private_bytes_mb == pytest.approx(165.5)
+
+    legacy_csv = tmp_path / "legacy.csv"
+    legacy_csv.write_text(
+        "elapsed_seconds,timestamp_utc,pids,private_working_set_mb,"
+        "commit_size_mb,normalized_cpu_pct\n"
+        "3.000,2026-12-22T00:00:00Z,4321,142.5,200.0,2.5\n",
+        encoding="utf-8",
+    )
+    legacy_loaded = runner._read_process_samples_csv(legacy_csv)
+    assert legacy_loaded[0].private_working_set_mb == pytest.approx(142.5)
+    assert legacy_loaded[0].private_bytes_mb is None
+
+    _metrics, diag = runner._resource_metrics(legacy_loaded)
+    assert diag["ram_metric_source"] == "psutil_privateusage_legacy"
+    assert "ram_private_bytes_med_mb" not in diag

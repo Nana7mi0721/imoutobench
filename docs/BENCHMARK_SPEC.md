@@ -145,7 +145,7 @@ ImoutoBench/
 #### D4：系统资源占用
 
 - **PC 组**：使用 Python `psutil`（及 Windows PDH / `typeperf`）以 **1 Hz** 频率采集目标进程树（若存在多进程如启动器 + 子进程，须求和统计）：
-  - **内存**：`Private Working Set (MB)`（核心主指标）、`Commit Size (MB)`。
+  - **内存**：`Private Working Set (MB)`（核心主指标，Windows 上取进程树各进程常驻页中 `Shared == 0` 的专用工作集物理页之和，经 `NtQueryVirtualMemory(MemoryWorkingSetInformation)` 统计，与任务管理器「专用工作集 / `Working Set - Private`」及 PDH `Working Set - Private` 一致；读取失败或异常必须 fail-closed，不得回退到虚拟提交。注意 psutil 6.1.1 的 `memory_full_info().uss` 按 `!Shared || ShareCount <= 1` 计数，会把 `ShareCount == 1` 的可共享页算入，实测会高出真实专用工作集约 12.75 MB，不得替代本口径）、`Commit Size (MB)`。历史 `PrivateUsage`（私有虚拟提交，取自 `memory_full_info().private`）同时记入 `process_samples.csv` 独立列 `private_bytes_mb` 供对照；该 CSV 读取必须向后兼容缺少 `private_bytes_mb` 列的旧文件（解析为 `None`）。自 WO-MEM-04 起 `run_meta.json.collection.ram_metric_source` 记为 `win32_working_set_shared0_pages`（历史回放不含 `private_bytes_mb` 的旧 CSV 时记为 `psutil_privateusage_legacy`），并在 `collection` 附带 `ram_private_bytes_med_mb` / `ram_private_bytes_peak_mb` 观测值（不参与核心计分公式）。缺少 `ram_metric_source` 或标记为 legacy 的历史批次，`ram_or_pss_*` 实为 `PrivateUsage` 口径，与新专用工作集口径不得无提示直接混比。
   - **CPU**：进程 CPU 占用率（按全系统 0–100% 归一化，注明逻辑核心数）。
   - **显存**：通过 Windows GPU Process Memory 计数器采集 `Dedicated Usage (MB)` 与 `Shared Usage (MB)`。
 - **Android 组**：以 **0.5 Hz（每 2 秒一次）** 执行资源采样；每次先用 `dumpsys activity processes` 找出由目标包 activity/service 绑定的 `sandboxed_process` / `privileged_process` WebView 渲染 PID，再对主进程与这些关联 PID 分别执行 `dumpsys meminfo <pid>` 并求和：
@@ -255,7 +255,7 @@ PC 组正式采集若 PresentMon 报告 ETW 丢事件，必须在 `run_meta.json
 
 PC 组在 PresentMon、目标进程及辅助采样器全部结束后，必须先原子落盘 `capture_state.json` 并登记原始 CSV 的大小与 SHA-256，再进入解析和汇总。解析、资源统计与 VRAM 对齐必须在独立 Python 子进程中执行，请求和结果分别保存为 `analysis_request.json`、`analysis_result.json`，子进程标准输出与原生崩溃诊断保存在 `analysis_worker.log`。状态至少区分 `capture_complete`、`capture_rejected`、`analysis_pending`、`analysis_failed`、`analysis_complete` 与 `run_complete`。
 
-PC 组 `collection` 段可记录可选的 `run_profile`（`"probe"`、`"fast"` 或 `"release"`）。历史批次缺少该字段时仍须正常校验；未传 `--profile` 的兼容调用也可缺省该字段。
+PC 组 `collection` 段可记录可选的 `run_profile`（`"probe"`、`"fast"` 或 `"release"`）。历史批次缺少该字段时仍须正常校验；未传 `--profile` 的兼容调用也可缺省该字段。PC 组 `collection` 的 `ram_metric_source`（`"win32_working_set_shared0_pages"` 或历史回放的 `"psutil_privateusage_legacy"`）标识 `private_working_set_mb` / `ram_or_pss_*` 的内存口径版本，`ram_private_bytes_med_mb` 与 `ram_private_bytes_peak_mb` 为可选 `PrivateUsage` 对照观测字段。
 
 同一批次目录（即同一 `output_root`）内严禁混入不同 `target_fps`（60/90/120）的 run。采集器必须在启动目标前校验既有 `run_meta.json` 的 `collection.presentmon_target_fps`（缺失时回退读取 `summary_metrics.json.frame_pacing.target_fps`），发现冲突即 fail-closed；聚合器读取时也必须校验。向既有批次追加轮次时，`--round-start` 只能用于 `presentmon_target_fps` 完全一致的批次。
 

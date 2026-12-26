@@ -1228,6 +1228,18 @@ def _build_disclosure_section(
             "`frame_pacing.jank_gt_1_5x_budget_threshold_ms`。"
             "历史或 Android 批次缺少新字段时以 `—` 展示。"
         ),
+        (
+            "- 内存口径：PC 自 WO-MEM-04 起 "
+            "`run_meta.json.collection.ram_metric_source` 标为 "
+            "`win32_working_set_shared0_pages` 时，`ram_or_pss_*` 与 "
+            "`process_samples.csv` 的 `private_working_set_mb` 为进程树常驻页中 "
+            "`Shared == 0` 专用页（任务管理器「专用工作集 / Working Set - Private」"
+            "与 PDH `Working Set - Private` 口径；不用 psutil 6.1.1 `uss`，因其按 "
+            "`!Shared || ShareCount<=1` 会把部分 ShareCount=1 的共享页多算 ~12.75 MB）。"
+            "旧口径 `PrivateUsage`（私有虚拟提交）保留在同 CSV 的 `private_bytes_mb` 列。"
+            "缺少该标记或标记为 `psutil_privateusage_legacy` 的历史 PC 批次 "
+            "`private_working_set_mb` 为 `PrivateUsage` 口径，两种口径不可无提示直接混比。"
+        ),
         f"- 报告脚本集 SHA-256：`{_suite_script_digest()}`。",
         (
             f"- 代码库版本：`{revision[:12]}`（工作区：{dirty or '未知'}）。"

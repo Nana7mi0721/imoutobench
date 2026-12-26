@@ -9,11 +9,13 @@ import hashlib
 import importlib.metadata
 import json
 import math
+import mmap
 import os
 import platform
 import re
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
 import time
@@ -204,6 +206,7 @@ class ProcessTreeSample:
     private_working_set_mb: float
     commit_size_mb: float
     normalized_cpu_pct: float
+    private_bytes_mb: float | None = None
 
 
 def check_steady_state_focus_loss(
@@ -1082,6 +1085,87 @@ $gpus=@(Get-CimInstance Win32_VideoController | ForEach-Object {
     }
 
 
+_SHARED0_PAGE_SIZE = mmap.PAGESIZE
+_STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
+_MEMORY_WORKING_SET_INFORMATION_CLASS = 1
+_PROCESS_QUERY_INFORMATION = 0x0400
+
+
+def _private_working_set_pages_from_words(words: Sequence[int]) -> int:
+    # MEMORY_WORKING_SET_BLOCK: Protection:5, ShareCount:3, Shared:1, ...
+    # Count only Shared == 0 pages (Task Manager private working set / PDH Working Set - Private).
+    # psutil 6.1.1 uss uses (!Shared || ShareCount <= 1), which includes shareable pages with ShareCount == 1.
+    return sum(1 for word in words if not ((int(word) >> 8) & 1))
+
+
+def _private_working_set_bytes(pid: int) -> int:
+    kernel32 = load_windows_dll("kernel32")
+    ntdll = load_windows_dll("ntdll")
+    kernel32.OpenProcess.argtypes = [
+        ctypes.c_ulong,
+        ctypes.c_int,
+        ctypes.c_ulong,
+    ]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    ntdll.NtQueryVirtualMemory.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    ntdll.NtQueryVirtualMemory.restype = ctypes.c_long
+
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_INFORMATION, 0, int(pid))
+    if not handle:
+        if not psutil.pid_exists(pid):
+            raise psutil.NoSuchProcess(pid)
+        raise PcBenchError(
+            f"OpenProcess failed for pid {pid} (error {ctypes.get_last_error()})"
+        )
+    try:
+        size = 4 * 1024 * 1024
+        buf = None
+        for _ in range(6):
+            buf = ctypes.create_string_buffer(size)
+            ret_len = ctypes.c_size_t(0)
+            status = ntdll.NtQueryVirtualMemory(
+                handle,
+                None,
+                _MEMORY_WORKING_SET_INFORMATION_CLASS,
+                buf,
+                size,
+                ctypes.byref(ret_len),
+            ) & 0xFFFFFFFF
+            if status == 0:
+                break
+            if status != _STATUS_INFO_LENGTH_MISMATCH:
+                raise PcBenchError(
+                    f"NtQueryVirtualMemory working set failed for pid {pid} "
+                    f"(NTSTATUS 0x{status:08X})"
+                )
+            size *= 2
+        else:
+            raise PcBenchError(
+                f"NtQueryVirtualMemory working set buffer too large for pid {pid}"
+            )
+
+        raw = buf.raw
+        num_entries = int.from_bytes(raw[:8], "little")
+        if num_entries <= 0 or 8 + num_entries * 8 > len(raw):
+            raise PcBenchError(
+                f"invalid working set entry count {num_entries} for pid {pid}"
+            )
+        words = struct.unpack_from(f"<{num_entries}Q", raw, 8)
+        pages = _private_working_set_pages_from_words(words)
+        return pages * _SHARED0_PAGE_SIZE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 class ProcessTreeSampler:
     def __init__(self, root_pid: int) -> None:
         self.root_pid = root_pid
@@ -1136,7 +1220,8 @@ class ProcessTreeSampler:
                 f"{MIN_PROCESS_SAMPLE_WALL_DELTA_SECONDS:g}s apart"
             )
         processes = self._snapshot_processes()
-        private_bytes = 0
+        pws_bytes_total = 0
+        private_bytes_total = 0
         commit_bytes = 0
         cpu_seconds = 0.0
         current_cpu_seconds: dict[int, float] = {}
@@ -1144,13 +1229,22 @@ class ProcessTreeSampler:
 
         for process in processes:
             try:
-                memory = process.memory_info()
+                memory = process.memory_full_info()
+            except psutil.NoSuchProcess:
+                continue
+            except Exception as exc:
+                raise PcBenchError(
+                    f"cannot read memory_full_info for process {process.pid}: {exc}"
+                ) from exc
+            try:
+                # memory.private is PrivateUsage commit; private_working_set_mb uses Shared==0 resident pages.
                 private_value = getattr(memory, "private", None)
                 commit_value = getattr(memory, "pagefile", None)
                 if private_value is None or commit_value is None:
                     raise PcBenchError(
-                        "psutil did not expose Windows private working set or commit size"
+                        "psutil memory_full_info did not expose private bytes or commit size"
                     )
+                pws_value = _private_working_set_bytes(process.pid)
                 cpu_times = process.cpu_times()
             except psutil.NoSuchProcess:
                 continue
@@ -1159,7 +1253,8 @@ class ProcessTreeSampler:
                     f"access denied while reading process {process.pid}: {exc}"
                 ) from exc
             pids.append(process.pid)
-            private_bytes += int(private_value)
+            pws_bytes_total += int(pws_value)
+            private_bytes_total += int(private_value)
             commit_bytes += int(commit_value)
             current_cpu_seconds[process.pid] = float(
                 cpu_times.user + cpu_times.system
@@ -1182,9 +1277,10 @@ class ProcessTreeSampler:
             .isoformat()
             .replace("+00:00", "Z"),
             pids=tuple(sorted(set(pids))),
-            private_working_set_mb=private_bytes / MB_DIVISOR,
+            private_working_set_mb=pws_bytes_total / MB_DIVISOR,
             commit_size_mb=commit_bytes / MB_DIVISOR,
             normalized_cpu_pct=normalized_cpu_pct,
+            private_bytes_mb=private_bytes_total / MB_DIVISOR,
         )
 
 
@@ -1750,6 +1846,10 @@ def _read_process_samples_csv(path: Path) -> list[ProcessTreeSample]:
                     private_mb = float(row["private_working_set_mb"])
                     commit_mb = float(row["commit_size_mb"])
                     cpu_pct = float(row["normalized_cpu_pct"])
+                    raw_private_bytes = row.get("private_bytes_mb")
+                    private_bytes_mb: float | None = None
+                    if raw_private_bytes is not None and raw_private_bytes.strip():
+                        private_bytes_mb = float(raw_private_bytes)
                     raw_pids = row["pids"].strip()
                     pids = (
                         tuple(
@@ -1772,6 +1872,13 @@ def _read_process_samples_csv(path: Path) -> list[ProcessTreeSample]:
                     or commit_mb < 0.0
                     or not 0.0 <= cpu_pct <= 100.0
                     or any(pid <= 0 for pid in pids)
+                    or (
+                        private_bytes_mb is not None
+                        and (
+                            not math.isfinite(private_bytes_mb)
+                            or private_bytes_mb < 0.0
+                        )
+                    )
                 ):
                     raise PcBenchError(
                         f"process sample CSV row {row_number} is out of range"
@@ -1789,6 +1896,7 @@ def _read_process_samples_csv(path: Path) -> list[ProcessTreeSample]:
                         private_working_set_mb=private_mb,
                         commit_size_mb=commit_mb,
                         normalized_cpu_pct=cpu_pct,
+                        private_bytes_mb=private_bytes_mb,
                     )
                 )
     except OSError as exc:
@@ -2184,7 +2292,7 @@ def parse_typeperf_vram_csv(
 
 def _resource_metrics(
     samples: Sequence[ProcessTreeSample],
-) -> tuple[dict[str, int | float | None], dict[str, float | int]]:
+) -> tuple[dict[str, int | float | None], dict[str, float | int | str]]:
     if not samples:
         raise PcBenchError("no process-tree resource samples were collected")
     private_values = [sample.private_working_set_mb for sample in samples]
@@ -2196,12 +2304,32 @@ def _resource_metrics(
         "vram_median_mb": None,
         "cpu_avg_pct": float(statistics.fmean(cpu_values)),
     }
-    diagnostics = {
+    has_private_bytes = bool(samples) and all(
+        sample.private_bytes_mb is not None for sample in samples
+    )
+    private_bytes_values = [
+        float(sample.private_bytes_mb)
+        for sample in samples
+        if sample.private_bytes_mb is not None
+    ]
+    diagnostics: dict[str, float | int | str] = {
         "process_sample_count": len(samples),
         "private_working_set_peak_mb": float(max(private_values)),
         "commit_size_median_mb": float(statistics.median(commit_values)),
         "commit_size_peak_mb": float(max(commit_values)),
+        "ram_metric_source": (
+            "win32_working_set_shared0_pages"
+            if has_private_bytes
+            else "psutil_privateusage_legacy"
+        ),
     }
+    if private_bytes_values and has_private_bytes:
+        diagnostics["ram_private_bytes_med_mb"] = float(
+            statistics.median(private_bytes_values)
+        )
+        diagnostics["ram_private_bytes_peak_mb"] = float(
+            max(private_bytes_values)
+        )
     return metrics, diagnostics
 
 
@@ -2501,9 +2629,11 @@ def _write_process_samples_csv(
                 "private_working_set_mb",
                 "commit_size_mb",
                 "normalized_cpu_pct",
+                "private_bytes_mb",
             ]
         )
         for sample in samples:
+            private_bytes_mb = getattr(sample, "private_bytes_mb", None)
             writer.writerow(
                 [
                     f"{sample.elapsed_seconds:.3f}",
@@ -2512,6 +2642,11 @@ def _write_process_samples_csv(
                     f"{sample.private_working_set_mb:.6f}",
                     f"{sample.commit_size_mb:.6f}",
                     f"{sample.normalized_cpu_pct:.6f}",
+                    (
+                        f"{private_bytes_mb:.6f}"
+                        if private_bytes_mb is not None
+                        else ""
+                    ),
                 ]
             )
 
