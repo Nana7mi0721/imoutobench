@@ -146,7 +146,7 @@ ImoutoBench/
 #### D4：系统资源占用
 
 - **PC 组**：使用 Python `psutil`（及 Windows PDH / `typeperf`）以 **1 Hz** 频率采集目标进程树（若存在多进程如启动器 + 子进程，须求和统计）：
-  - **内存**：`Private Working Set (MB)`（核心主指标，Windows 上取进程树各进程常驻页中 `Shared == 0` 的专用工作集物理页之和，经 `NtQueryVirtualMemory(MemoryWorkingSetInformation)` 统计，与任务管理器「专用工作集 / `Working Set - Private`」及 PDH `Working Set - Private` 一致；读取失败或异常必须 fail-closed，不得回退到虚拟提交。注意 psutil 6.1.1 的 `memory_full_info().uss` 按 `!Shared || ShareCount <= 1` 计数，会把 `ShareCount == 1` 的可共享页算入，实测会高出真实专用工作集约 12.75 MB，不得替代本口径）、`Commit Size (MB)`。历史 `PrivateUsage`（私有虚拟提交，取自 `memory_full_info().private`）同时记入 `process_samples.csv` 独立列 `private_bytes_mb` 供对照；该 CSV 读取必须向后兼容缺少 `private_bytes_mb` 列的旧文件（解析为 `None`）。自 WO-MEM-04 起 `run_meta.json.collection.ram_metric_source` 记为 `win32_working_set_shared0_pages`（历史回放不含 `private_bytes_mb` 的旧 CSV 时记为 `psutil_privateusage_legacy`），并在 `collection` 附带 `ram_private_bytes_med_mb` / `ram_private_bytes_peak_mb` 观测值（不参与核心计分公式）。缺少 `ram_metric_source` 或标记为 legacy 的历史批次，`ram_or_pss_*` 实为 `PrivateUsage` 口径，与新专用工作集口径不得无提示直接混比。
+  - **内存**：`Private Working Set (MB)`（核心主指标，Windows 上取进程树各进程常驻页中 `Shared == 0` 的专用工作集物理页之和，经 `NtQueryVirtualMemory(MemoryWorkingSetInformation)` 统计，与任务管理器「专用工作集 / `Working Set - Private`」及 PDH `Working Set - Private` 一致；读取失败或异常必须 fail-closed，不得回退到虚拟提交。注意 psutil 6.1.1 的 `memory_full_info().uss` 按 `!Shared || ShareCount <= 1` 计数，会把 `ShareCount == 1` 的可共享页算入，实测会高出真实专用工作集约 12.75 MB，不得替代本口径）、`Commit Size (MB)`。历史 `PrivateUsage`（私有虚拟提交，取自 `memory_full_info().private`）同时记入 `process_samples.csv` 独立列 `private_bytes_mb` 供对照；该 CSV 读取必须向后兼容缺少 `private_bytes_mb` 列的旧文件（解析为 `None`）。新采集批次 `run_meta.json.collection.ram_metric_source` 记为 `win32_working_set_shared0_pages`（历史回放不含 `private_bytes_mb` 的旧 CSV 时记为 `psutil_privateusage_legacy`），并在 `collection` 附带 `ram_private_bytes_med_mb` / `ram_private_bytes_peak_mb` 观测值（不参与核心计分公式）。缺少 `ram_metric_source` 或标记为 legacy 的历史批次，`ram_or_pss_*` 实为 `PrivateUsage` 口径，与新专用工作集口径不得无提示直接混比。
   - **CPU**：进程 CPU 占用率（按全系统 0–100% 归一化，注明逻辑核心数）。
   - **显存**：通过 Windows GPU Process Memory 计数器采集 `Dedicated Usage (MB)` 与 `Shared Usage (MB)`。
 - **Android 组**：以 **0.5 Hz（每 2 秒一次）** 执行资源采样；每次先用 `dumpsys activity processes` 找出由目标包 activity/service 绑定的 `sandboxed_process` / `privileged_process` WebView 渲染 PID，再对主进程与这些关联 PID 分别执行 `dumpsys meminfo <pid>` 并求和：
@@ -345,78 +345,116 @@ Android `collection` 段必须保留采集环境与实际通道证据，至少�
 
 ## 7. 跑分归一化与综合评分算法
 
-为提供直观的跨引擎对比视图，`ImoutoBench` 从计分引擎 `2.0` 起采用**阻尼幂律相对分 + 加权几何平均**。采集协议版本与计分算法版本相互独立：`spec_version` 保持 `1.1`，既有 `raw_data/` 无需修改；`scoring_version` 标识计分模型，当前为 `2.1`。v2.1 将 PC 组 `s3b_cpu_avg_pct` 的 `delta` 由 `0.25` 放宽至 `0.50`，并引入按计分指标门控的抖动告警与绝对死区机制。
+`ImoutoBench` 计分模型定版为 **`scoring_version = "1.0"`**，采用**四种归一化模式 + 对称区间截断 + 几何平均**。采集协议版本与计分算法版本相互独立：`spec_version` 保持 `1.1`，`scoring_version` 标识计分模型。代码与配置只定义 `1.0` 规则，不保留其他计分版本分支。唯一配置来源为 `configs/scoring_weights.json`（LWSMF 专用对照配置 `configs/scoring_weights_lwsmf.json`）。
 
-### 7.1 单项得分换算
+### 7.1 单项得分换算（四种归一化模式）
 
-在每个平台分组内，将对照组（PC 组为原版 WOLF，Android 组为 HBOX MV）的中位数记为 $B_i$，候选重构版的中位数记为 $C_i$。所有 `mode`、`delta`、`gamma`、`pace_metric` 与 `target_fps` 均由 `configs/scoring_weights.json` 提供：
+在每个平台分组内，将基准引擎的中位数记为 $B$，候选引擎的中位数记为 $C$（例如 PC 组基准 `wolf_original`、候选 `imouto_life_monochrome`，以各配置 `baseline_engines` / `candidate_engine_id` 为准）。所有 `mode`、`delta`、`gamma`、`direction`、`pace_metric` 与 `target_fps` 均由计分配置提供：
 
-1. **`ratio_deficit`（1% Low FPS）**
-   同步读取同组同场景的 `frame_pacing.avg_fps` 为 $A_B$、$A_C$，目标帧率为 $F_0=60$：
+1. **`ratio_deficit`（1% Low 稳定比缺口，`direction: "lower"`）**
+   同步读取同组同场景的 `frame_pacing.avg_fps` 为 $A_B$、$A_C$，目标帧率为 $F_0$（默认 `target_fps = 60.0`，有批次显式目标帧率时按批次值计）：
 
    $$R(x,A)=\operatorname{clamp}\!\left(\frac{x}{\max(A,F_0)},0,1\right),\quad D(x,A)=1-R$$
    $$S_{\text{raw}}=100\left(\frac{D(B,A_B)+\delta}{D(C,A_C)+\delta}\right)^\gamma$$
 
-   `max(avg_fps, target_fps)` 消除原版平均帧率高于 60 FPS 的红利，也禁止通过故意降速提高稳定比。
+   `max(avg_fps, target_fps)` 消除平均帧率高于目标帧率的红利，也禁止通过故意降速提高稳定比。
 
-2. **`excess_over_floor`（P99 帧时间）**
-   同样读取平均帧率，先扣除由帧率和 60 FPS 目标共同决定的名义帧时地板，再只比较超调抖动量：
+2. **`excess_over_floor`（P99 / Max 帧时超调，`direction: "lower"`）**
+   读取平均帧率并扣除由帧率和目标帧率共同决定的名义帧时地板，只比较超调量：
 
    $$t_{\text{nom}}(A)=\min\!\left(\frac{1000}{\max(A,1)},\frac{1000}{F_0}\right)$$
    $$E(x,A)=\max(0,x-t_{\text{nom}}(A))$$
    $$S_{\text{raw}}=100\left(\frac{E(B,A_B)+\delta}{E(C,A_C)+\delta}\right)^\gamma$$
 
-3. **`damped_lower`（加载、内存、CPU、净功耗、温升）**
-   对越低越优指标使用平滑底噪与阻尼指数，避免旧版固定 $\epsilon=1$ 抹平低占用区间的差异：
+3. **`damped_lower`（越低越优指标的阻尼幂律，`direction: "lower"`）**
+   用于加载延迟、内存、VRAM、CPU 占用、功耗与温升等指标，带平滑底噪 $\delta$ 与阻尼指数 $\gamma$：
 
    $$S_{\text{raw}}=100\left(\frac{\max(B,0)+\delta}{\max(C,0)+\delta}\right)^\gamma$$
 
-每个单项再统一钳制到对称区间：
+4. **`deficit_from_one`（满值 1.0 缺口比，`direction: "higher"`）**
+   专用于越高越优的比率指标（默认用于 `power_thermal.late_1pct_fps_ratio`，满值为 $1.0$）。先将输入截断到 $[0,1]$ 区间，再按缺口 $D=1-R$ 计分：
+
+   $$R'_B=\operatorname{clamp}(B,0,1),\quad R'_C=\operatorname{clamp}(C,0,1)$$
+   $$S_{\text{raw}}=100\left(\frac{1-R'_B+\delta}{1-R'_C+\delta}\right)^\gamma$$
+
+   比率越接近 $1.0$（缺口越小）得分越高；报告中归一化基数以缺口形式展示为 `D_B` 与 `D_C`。配置校验要求 `deficit_from_one` 项的 `direction` 必须为 `"higher"`。
+
+四种模式统一钳制到对称区间：
 
 $$S=\operatorname{clamp}(S_{\text{raw}},S_{\min},S_{\max}),\quad [S_{\min},S_{\max}]=[25,400]$$
 
-其中 $25\times400=100^2$，保证未触界和触界后的乘除互易对称性。报告必须区分“触上限”和“触下限”。
+其中 $25\times400=100^2$，保证未触界与触界后的乘除互易对称性；报告必须分别披露“触上限”与“触下限”单项。
 
-### 7.2 默认计分参数
+### 7.2 默认计分指标与参数（PC 16 项 / Android 18 项）
 
-| 平台 | 子项 | 指标 | 模式 | `delta` | `gamma` |
-| --- | --- | --- | --- | ---: | ---: |
-| PC / Android | load | S1 冷启动 TTI | `damped_lower` | 50 | 0.80 |
-| PC / Android | load | S2 读档耗时 | `damped_lower` | 50 | 0.80 |
-| PC / Android | load | S3b 夜间 UI 展开耗时 | `damped_lower` | 50 | 0.80 |
-| PC / Android | smoothness | S3a / S3b 1% Low FPS | `ratio_deficit` | 0.02 | 0.55 |
-| PC / Android | smoothness | S2 / S3a / S3b P99 帧时间 | `excess_over_floor` | 0.5 | 0.55 |
-| PC / Android | efficiency | S2 RAM/PSS 中位数 | `damped_lower` | 32 | 0.70 |
-| PC / Android | efficiency | S3b RAM/PSS 峰值 | `damped_lower` | 32 | 0.70 |
-| PC | efficiency | S3b CPU 平均占用 | `damped_lower` | 0.50 | 0.70 |
-| Android | efficiency | S3b CPU 平均占用 | `damped_lower` | 1.0 | 0.70 |
-| Android | power_thermal | S4 净平均功耗 | `damped_lower` | 100 | 0.85 |
-| Android | power_thermal | S4 电池温升 | `damped_lower` | 1.0 | 0.80 |
+- **PC 组**：共 **16 项**计分指标（`load` 3 + `smoothness` 8 + `efficiency` 5）。
+- **Android 组**：共 **18 项**计分指标（`load` 3 + `smoothness` 8 + `efficiency` 4 + `power_thermal` 3）。
 
-`ratio_deficit` 与 `excess_over_floor` 的默认 `pace_metric` 均为 `frame_pacing.avg_fps`，`target_fps` 均为 `60.0`。具体数值以配置文件和聚合产物中的配置 SHA-256 为准。
+| 平台 | 子项 | 指标 ID（场景） | 模式 | `delta` | `gamma` | 方向 |
+| --- | --- | --- | --- | ---: | ---: | --- |
+| PC / Android | load | `s1_cold_start_tti`（S1） | `damped_lower` | 50.0 | 0.8 | lower |
+| PC / Android | load | `s2_save_load`（S2） | `damped_lower` | 50.0 | 0.8 | lower |
+| PC / Android | load | `s3b_night_ui_open`（S3b） | `damped_lower` | 30.0 | 0.8 | lower |
+| PC / Android | smoothness | `s3a_low_1pct_fps`（S3a） | `ratio_deficit` | 0.02 | 0.55 | lower |
+| PC / Android | smoothness | `s3b_low_1pct_fps`（S3b） | `ratio_deficit` | 0.02 | 0.55 | lower |
+| PC / Android | smoothness | `s2_p99_frame_ms`（S2） | `excess_over_floor` | 0.5 | 0.55 | lower |
+| PC / Android | smoothness | `s3a_p99_frame_ms`（S3a） | `excess_over_floor` | 0.5 | 0.55 | lower |
+| PC / Android | smoothness | `s3b_p99_frame_ms`（S3b） | `excess_over_floor` | 0.5 | 0.55 | lower |
+| PC / Android | smoothness | `s3a_jank_1_5x_pct`（S3a，`jank_gt_1_5x_budget_pct`） | `damped_lower` | 1.0 | 0.55 | lower |
+| PC / Android | smoothness | `s3b_jank_1_5x_pct`（S3b，`jank_gt_1_5x_budget_pct`） | `damped_lower` | 1.0 | 0.55 | lower |
+| PC / Android | smoothness | `s3b_max_frame_ms`（S3b） | `excess_over_floor` | 4.0 | 0.45 | lower |
+| PC | efficiency | `s2_ram_median_mb`（S2） | `damped_lower` | 16.0 | 0.7 | lower |
+| PC | efficiency | `s3b_ram_peak_mb`（S3b） | `damped_lower` | 16.0 | 0.7 | lower |
+| PC | efficiency | `s3b_vram_median_mb`（S3b，`vram_median_mb`） | `damped_lower` | 64.0 | 0.6 | lower |
+| PC | efficiency | `s3a_cpu_avg_pct`（S3a）、`s3b_cpu_avg_pct`（S3b） | `damped_lower` | 0.5 | 0.7 | lower |
+| Android | efficiency | `s2_ram_median_mb`（S2）、`s3b_ram_peak_mb`（S3b，TOTAL PSS） | `damped_lower` | 16.0 | 0.7 | lower |
+| Android | efficiency | `s3a_cpu_avg_pct`（S3a）、`s3b_cpu_avg_pct`（S3b） | `damped_lower` | 1.0 | 0.7 | lower |
+| Android | power_thermal | `s4_net_power_mw`（S4） | `damped_lower` | 100.0 | 0.85 | lower |
+| Android | power_thermal | `s4_temp_delta_c`（S4） | `damped_lower` | 1.0 | 0.8 | lower |
+| Android | power_thermal | `s4_late_1pct_fps_ratio`（S4） | `deficit_from_one` | 0.03 | 0.6 | higher |
+
+`ratio_deficit` 与 `excess_over_floor` 的 `pace_metric` 均为 `frame_pacing.avg_fps`、`target_fps` 配置值为 `60.0`（算分代入批次有效目标帧率）。内存指标路径保持 `resources.ram_or_pss_median_mb` 与 `resources.ram_or_pss_peak_mb`；在 PC 上它们承载 `Shared == 0` 真专用工作集口径（见 7.4 混批门禁），在 Android 上承载 TOTAL PSS。具体数值以配置文件和聚合产物中的配置 SHA-256 为准。
 
 ### 7.3 子项分与综合总分
 
-每个子项的得分为其包含指标得分的几何平均；综合总分为各子项得分的加权几何平均：
+每个子项的得分为其包含指标计分的等权几何平均；综合总分为各子项得分的加权几何平均：
 
 $$\text{ImoutoBench Score} = \exp\left(\frac{\sum_k w_k \ln(\text{SubScore}_k)}{\sum_k w_k}\right)$$
 
-**推荐默认权重分配**：
-
-| 子项类别 | 包含核心指标 | PC 组权重 | Android 组权重 |
+| 子项类别 | 包含指标范围 | PC 组权重 | Android 组权重 |
 | --- | --- | ---: | ---: |
-| **加载响应分（Load）** | S1 冷启动 TTI、S2 读档耗时、S3b 夜间 UI 展开耗时 | 30% | 25% |
-| **帧稳流畅分（Smoothness）** | S3a/S3b 1% Low FPS、S3a/S3b P99 帧时间、S2 P99 帧时间 | 40% | 30% |
-| **资源效率分（Efficiency）** | S2 稳态 RAM/PSS、S3b 峰值 RAM/PSS、S3b 平均 CPU 占用 | 30% | 20% |
-| **续航温控分（Power & Thermal）** | S4 净平均功耗 (mW)、S4 电池温升 ΔT (°C) | — | 25% |
+| **加载响应分（Load）** | `s1_cold_start_tti`、`s2_save_load`、`s3b_night_ui_open` | 30%（0.30） | 25%（0.25） |
+| **帧稳流畅分（Smoothness）** | S3a/S3b 1% Low、S2/S3a/S3b P99、S3a/S3b 1.5×预算 Jank、S3b Max 帧耗时（共 8 项） | 40%（0.40） | 30%（0.30） |
+| **资源效率分（Efficiency）** | PC：S2/S3b RAM、S3b VRAM、S3a/S3b CPU（5 项）；Android：S2/S3b PSS、S3a/S3b CPU（4 项） | 30%（0.30） | 20%（0.20） |
+| **续航温控分（Power & Thermal）** | S4 净平均功耗、S4 电池温升、S4 后段 1% Low 比率（3 项） | — | 25%（0.25） |
 
-> 说明：静态体积（D1）、内部微基准（D6）与运行时内存净增量（`S2 RAM/PSS 中位数 - S1 RAM/PSS 中位数`、`S3b RAM/PSS 峰值 - S1 RAM/PSS 中位数`）仅作独立对比或观测披露，不混入运行时性能总分，避免静态压缩率或进程基线差异掩盖实时运行表现。
+> 说明：静态体积（D1）、内部微基准（D6）与运行时内存净增量（`S2 RAM/PSS 中位数 - S1 RAM/PSS 中位数`、`S3b RAM/PSS 峰值 - S1 RAM/PSS 中位数`）仅作独立对比或观测披露，不混入性能总分。
 
-### 7.4 抖动门控与观测披露（v2.1）
+### 7.4 抖动门控、绝对死区与内存口径混批门禁
 
-- **计分指标集合**：由 `configs/scoring_weights.json` 中各平台组、子项、场景的 `metric` 与 `pace_metric` 自动汇总。仅该集合内的指标可以触发 `jitter_warning = true` 与强制加测门控。
-- **绝对死区**：顶层 `jitter_abs_deadbands` 按真实指标扁平路径配置最小绝对极差（例如 `frame_pacing.avg_fps`、`latency_ms.cold_start_tti`、`resources.ram_or_pss_median_mb`）。当 `max - min <= deadband` 时，即使相对极差超过 15% 也不判抖动。
-- **观测指标披露**：不在计分集合内的指标超过相对阈值时，记录至 `observational_jitter_metrics`，在报告“抖动告警”章节的附注折叠区单独展示，不标红、不触发强制加测。
+- **计分指标集合**：由计分配置中各平台组、子项、场景的 `metric` 与 `pace_metric` 自动汇总。仅该集合内的指标可触发 `jitter_warning = true` 与强制加测门控。
+- **绝对死区 `jitter_abs_deadbands`**：按扁平指标路径配置最小绝对极差；当 `max - min <= deadband` 时，即使相对极差超过 `jitter_threshold`（默认 `0.15`）也不判抖动。默认死区列表：
+
+| 指标路径 | 绝对死区 |
+| --- | ---: |
+| `frame_pacing.avg_fps` | 0.5 |
+| `frame_pacing.low_1pct_fps` | 0.8 |
+| `frame_pacing.p99_frame_ms` | 0.3 |
+| `frame_pacing.max_frame_ms` | 4.0 |
+| `frame_pacing.jank_gt_1_5x_budget_pct` | 0.5 |
+| `latency_ms.cold_start_tti` | 15.0 |
+| `latency_ms.save_load` | 10.0 |
+| `latency_ms.night_ui_open` | 8.0 |
+| `resources.ram_or_pss_median_mb` | 8.0 |
+| `resources.ram_or_pss_peak_mb` | 10.0 |
+| `resources.vram_median_mb` | 24.0 |
+| `resources.cpu_avg_pct` | 0.15 |
+| `power_thermal.net_power_mw` | 40.0 |
+| `power_thermal.temp_delta_c` | 0.5 |
+| `power_thermal.late_1pct_fps_ratio` | 0.03 |
+
+- **观测指标披露**：不在计分集合内的指标超过相对阈值时记入 `observational_jitter_metrics`，在报告“抖动告警”章节折叠附注展示，不触发强制加测。
+- **PC 内存口径混批 fail-closed 门禁**：PC 内存口径由 `run_meta.json.collection.ram_metric_source` 标识。`aggregate.py` 在聚合 PC 组轮次前检查该字段：同一聚合集合内（含基线与候选两端之间）所有 PC 记录的 `ram_metric_source` 必须统一；若同时出现 `win32_working_set_shared0_pages` 与其他口径（如 `psutil_privateusage_legacy`）或缺失该字段的记录，必须抛出 `ScoringError` 拒绝混算（CLI 退出码非 0 且不写出聚合 JSON）。整组统一为 `win32_working_set_shared0_pages`（如测试合成样本明确统一声明该口径）或统一为单一旧口径标记时方可聚合，但旧口径批次不得与新口径批次混在同一计分聚合集合内。
 - **运行时内存净增量**：报告展示 `S2 ram_median_mb - S1 ram_median_mb` 与 `S3b ram_peak_mb - S1 ram_median_mb`，用于剥离引擎冷启动进程基线，仅作观测披露，不计入总分。
 
 ## 8. 常见避坑清单与发布披露要求

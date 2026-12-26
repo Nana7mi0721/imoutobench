@@ -57,7 +57,7 @@ def test_schema_accepts_historical_run_without_budget_jank_fields(
     assert "jank_gt_1_5x_budget_pct" not in loaded_summary["frame_pacing"]
 
 
-def test_schema_accepts_android_run_without_pc_budget_jank_fields(
+def test_schema_accepts_android_budget_jank_fields_and_legacy_absence(
     tmp_path: Path,
 ) -> None:
     written = write_sample_raw_data(tmp_path / "raw")
@@ -66,8 +66,17 @@ def test_schema_accepts_android_run_without_pc_budget_jank_fields(
     )
 
     _, summary = validate_run_dir(android_dir)
+    assert "jank_gt_1_5x_budget_pct" in summary["frame_pacing"]
 
-    assert "jank_gt_1_5x_budget_pct" not in summary["frame_pacing"]
+    summary_path = android_dir / "summary_metrics.json"
+    stripped = json.loads(summary_path.read_text(encoding="utf-8"))
+    del stripped["frame_pacing"]["jank_gt_1_5x_budget_pct"]
+    summary_path.write_text(
+        json.dumps(stripped, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    _, legacy_summary = validate_run_dir(android_dir)
+    assert "jank_gt_1_5x_budget_pct" not in legacy_summary["frame_pacing"]
 
 
 def test_legacy_run_meta_without_lost_etw_events_remains_valid(

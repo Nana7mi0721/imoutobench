@@ -102,12 +102,15 @@ def test_render_report_end_to_end_for_pc_and_android(tmp_path: Path) -> None:
     assert "legacy 固定阈值指标" in markdown
     assert "不可跨 60/90/120 FPS 档位直接比较" in markdown
     assert "`frame_pacing.jank_gt_1_5x_budget_pct`" in markdown
-    assert "计分引擎：`v2.1`" in markdown
+    assert "计分引擎：`v1.0`" in markdown
+    assert "计分引擎：`1.0`" in markdown
     assert "阻尼幂律相对分（单项 `[25, 400]` 对称封顶）" in markdown
     assert "1000 分封顶" not in markdown
     assert "ratio_deficit" in markdown
     assert "excess_over_floor" in markdown
     assert "damped_lower" in markdown
+    assert "deficit_from_one" in markdown
+    assert "D_B=" in markdown and "D_C=" in markdown
     assert "触界状态" in markdown
     assert "day1_slot1_advance_to_midnight" in markdown
     assert "合成样本" in markdown

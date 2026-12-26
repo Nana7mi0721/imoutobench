@@ -14,9 +14,10 @@
 
 - `run_meta.json` / `summary_metrics.json` 严格校验；
 - 按平台组、引擎和剧本聚合多轮中位数、最小值、最大值与极差；
-- `scoring_version = 2.1` 阻尼幂律相对分、子项几何平均、加权几何平均综合分、
-  `[25, 400]` 对称双边封顶、按计分指标门控的绝对死区，以及不计分的运行时内存
-  净增量披露；
+- `scoring_version = "1.0"` 四种归一化模式（`ratio_deficit`、`excess_over_floor`、
+  `damped_lower`、`deficit_from_one`）、PC 16 项 / Android 18 项计分指标、子项等权几何
+  平均与加权几何平均综合分、`[25, 400]` 对称双边截断、PC `ram_metric_source` 混批
+  fail-closed 门禁、按计分指标门控的绝对死区，以及不计分的运行时内存净增量披露；
 - Markdown 报告和 PC / Android 分组 PNG 图表。
 - PC 黑盒采集：PresentMon CSV 解析、进程树 1 Hz 资源采样、可选 VRAM、
   存储体积探测与基于视频参考帧的 TTI/读档/夜间 UI 延迟检测。

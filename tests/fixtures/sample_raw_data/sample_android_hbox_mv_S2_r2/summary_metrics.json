@@ -18,7 +18,8 @@
     "p99_frame_ms": 24.0,
     "max_frame_ms": 44.0,
     "jank_gt_16_67ms_pct": 4.0,
-    "jank_gt_33_33ms_pct": 0.3
+    "jank_gt_33_33ms_pct": 0.3,
+    "jank_gt_1_5x_budget_pct": 0.3
   },
   "resources": {
     "ram_or_pss_median_mb": 520.0,

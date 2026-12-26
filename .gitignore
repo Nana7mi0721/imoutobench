@@ -14,6 +14,7 @@ venv/
 /configs/android_targets.json
 /configs/*.local.json
 /configs/local/
+/configs/wolf_shell_bench_cfg/
 
 # Copyrighted game binaries, saves, and third-party capture tools.
 /games/
@@ -31,6 +32,8 @@ venv/
 /raw_data/
 /reports/
 /docs/local/
+/docs/issue/
+/work/
 *.mp4
 *.mkv
 *.mov

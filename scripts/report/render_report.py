@@ -533,7 +533,7 @@ def _build_storage_section(
 
 def _build_score_section(scores: Sequence[Mapping[str, Any]]) -> list[str]:
     scoring_versions = sorted(
-        {str(score.get("scoring_version", "2.0")) for score in scores}
+        {str(score.get("scoring_version", "1.0")) for score in scores}
     )
     score_floors = sorted(
         {float(score.get("score_floor", 25.0)) for score in scores}
@@ -541,7 +541,7 @@ def _build_score_section(scores: Sequence[Mapping[str, Any]]) -> list[str]:
     score_caps = sorted(
         {float(score.get("score_cap", 400.0)) for score in scores}
     )
-    version_text = ", ".join(scoring_versions) if scoring_versions else "2.0"
+    version_text = ", ".join(scoring_versions) if scoring_versions else "1.0"
     floor_text = (
         ", ".join(f"{value:g}" for value in score_floors)
         if score_floors
@@ -625,6 +625,11 @@ def _build_score_section(scores: Sequence[Mapping[str, Any]]) -> list[str]:
                             f"{_format_metric_value(metric_path, float(effective_baseline))}; "
                             "E_C="
                             f"{_format_metric_value(metric_path, float(effective_candidate))}"
+                        )
+                    elif mode == "deficit_from_one":
+                        normalization_basis = (
+                            f"D_B={1.0 - float(effective_baseline):.4f}; "
+                            f"D_C={1.0 - float(effective_candidate):.4f}"
                         )
                     else:
                         normalization_basis = (
@@ -1208,16 +1213,20 @@ def _build_disclosure_section(
         "",
         (
             "- 规范版本：`1.1`；"
-            f"计分引擎：`{config.get('scoring_version', '2.0')}`；"
+            f"计分引擎：`{config.get('scoring_version', '1.0')}`；"
             f"对称区间：`[{float(config['score_floor']):g}, "
             f"{float(config['score_cap']):g}]`；"
             f"配置摘要：`{file_sha256(weights_path)}`。"
         ),
         (
-            "- 计分口径：1% Low 以 `max(avg_fps, target_fps)` 归一化稳定比并对"
-            "相对缺口计分；P99 先扣除 `min(1000/avg_fps, 1000/target_fps)` "
-            "帧时地板，再对超调量计分；其余越低越优指标使用带 `delta` 的"
-            "阻尼幂律。子项与综合分分别使用等权和加权几何平均。"
+            "- 计分口径（`v1.0` 四种归一化模式）：`ratio_deficit` 以 "
+            "`max(avg_fps, target_fps)` 归一化 1% Low 稳定比并对相对缺口计分；"
+            "`excess_over_floor` 对 P99 / Max 帧耗时扣除 "
+            "`min(1000/avg_fps, 1000/target_fps)` 帧时地板后计超调量；"
+            "`damped_lower` 对越低越优指标按 `(B+delta)/(C+delta)` 阻尼幂律计分；"
+            "`deficit_from_one` 用于越高越优的后段 1% Low 比率，截断到 `[0,1]` "
+            "后按 `(1-R_B+delta)/(1-R_C+delta)` 缺口比计分（`D_B` / `D_C` 即该缺口）。"
+            "单项统一 `[25, 400]` 截断，子项内等权几何平均、综合分加权几何平均。"
         ),
         (
             "- Jank 口径：`frame_pacing.jank_gt_16_67ms_pct` 为 legacy "
@@ -1229,16 +1238,14 @@ def _build_disclosure_section(
             "历史或 Android 批次缺少新字段时以 `—` 展示。"
         ),
         (
-            "- 内存口径：PC 自 WO-MEM-04 起 "
-            "`run_meta.json.collection.ram_metric_source` 标为 "
-            "`win32_working_set_shared0_pages` 时，`ram_or_pss_*` 与 "
-            "`process_samples.csv` 的 `private_working_set_mb` 为进程树常驻页中 "
-            "`Shared == 0` 专用页（任务管理器「专用工作集 / Working Set - Private」"
-            "与 PDH `Working Set - Private` 口径；不用 psutil 6.1.1 `uss`，因其按 "
-            "`!Shared || ShareCount<=1` 会把部分 ShareCount=1 的共享页多算 ~12.75 MB）。"
-            "旧口径 `PrivateUsage`（私有虚拟提交）保留在同 CSV 的 `private_bytes_mb` 列。"
-            "缺少该标记或标记为 `psutil_privateusage_legacy` 的历史 PC 批次 "
-            "`private_working_set_mb` 为 `PrivateUsage` 口径，两种口径不可无提示直接混比。"
+            "- 内存口径与混批门禁：`ram_or_pss_*` 在 PC 上对应 "
+            "`run_meta.json.collection.ram_metric_source` 标记的口径"
+            "（`win32_working_set_shared0_pages` 表示 `Shared == 0` 真专用工作集，"
+            "即任务管理器「专用工作集 / Working Set - Private」口径）。"
+            "`aggregate.py` 对同一聚合集合内的 PC 轮次强制校验 `ram_metric_source` "
+            "一致性：新口径与 `psutil_privateusage_legacy` 或缺失标记混在同一集合"
+            "（或基线与候选两端口径不同）时直接 fail-closed 拒绝聚合；"
+            "旧口径 `PrivateUsage` 仅作为 `process_samples.csv` 的 `private_bytes_mb` 列观测保留。"
         ),
         f"- 报告脚本集 SHA-256：`{_suite_script_digest()}`。",
         (
@@ -1389,7 +1396,7 @@ def build_markdown_report(
         f"# {title}",
         "",
         "> 套件：`ImoutoBench` ｜ 采集规范：`v1.1` ｜ "
-        f"计分引擎：`v{config.get('scoring_version', '2.0')}` ｜ "
+        f"计分引擎：`v{config.get('scoring_version', '1.0')}` ｜ "
         f"生成时间：`{generated_at}`",
         "",
     ]

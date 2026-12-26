@@ -20,5 +20,8 @@
     "display_resolution": "2400x1080",
     "refresh_rate_hz": 60,
     "brightness_pct": 50
+  },
+  "collection": {
+    "ram_metric_source": "win32_working_set_shared0_pages"
   }
 }

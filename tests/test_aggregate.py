@@ -222,14 +222,18 @@ def test_aggregate_directory_applies_config_jitter_gate(tmp_path: Path) -> None:
     ]
 
 
-def test_v21_scoring_config_deadbands_and_pc_cpu_delta() -> None:
+def test_v1_0_scoring_config_deadbands_and_pc_cpu_delta() -> None:
     config = load_scoring_config(DEFAULT_WEIGHTS_PATH)
 
     assert config["spec_version"] == "1.1"
-    assert config["scoring_version"] == "2.1"
+    assert config["scoring_version"] == "1.0"
     deadbands = config["jitter_abs_deadbands"]
     assert deadbands["frame_pacing.avg_fps"] == pytest.approx(0.5)
     assert deadbands["frame_pacing.low_1pct_fps"] == pytest.approx(0.8)
+    assert deadbands["frame_pacing.max_frame_ms"] == pytest.approx(4.0)
+    assert deadbands["frame_pacing.jank_gt_1_5x_budget_pct"] == pytest.approx(0.5)
+    assert deadbands["resources.vram_median_mb"] == pytest.approx(24.0)
+    assert deadbands["power_thermal.late_1pct_fps_ratio"] == pytest.approx(0.03)
     assert deadbands["latency_ms.cold_start_tti"] == pytest.approx(15.0)
     assert deadbands["resources.ram_or_pss_median_mb"] == pytest.approx(8.0)
     assert deadbands["resources.cpu_avg_pct"] == pytest.approx(0.15)
@@ -291,7 +295,7 @@ def test_geometric_mean_matches_hand_calculation() -> None:
     ) == pytest.approx(expected_weighted, rel=1e-12)
 
 
-def test_v2_scoring_modes_are_identity_at_equal_inputs() -> None:
+def test_scoring_modes_are_identity_at_equal_inputs() -> None:
     damped = calculate_metric_score(
         120.0,
         120.0,
@@ -325,7 +329,7 @@ def test_v2_scoring_modes_are_identity_at_equal_inputs() -> None:
         assert result.clamped_low is False
 
 
-def test_v2_scoring_modes_are_reciprocal_before_and_after_clamping() -> None:
+def test_scoring_modes_are_reciprocal_before_and_after_clamping() -> None:
     cases = [
         (
             {
@@ -465,7 +469,7 @@ def test_ratio_deficit_removes_average_fps_above_60_bonus() -> None:
     assert score.score == pytest.approx(112.27, abs=0.02)
 
 
-def test_v2_metric_scores_clamp_to_symmetric_bounds() -> None:
+def test_metric_scores_clamp_to_symmetric_bounds() -> None:
     upper = calculate_metric_score(
         1000.0,
         0.0,
@@ -530,7 +534,7 @@ def test_aggregate_payload_carries_collection_and_scoring_versions(
     )
 
     assert payload["spec_version"] == "1.1"
-    assert payload["scoring_version"] == "2.1"
+    assert payload["scoring_version"] == "1.0"
     assert all(score["score_floor"] == 25.0 for score in payload["scores"])
     assert all(score["score_cap"] == 400.0 for score in payload["scores"])
 
@@ -548,8 +552,8 @@ def test_end_to_end_scores_are_computed_for_both_platforms(sample_runs) -> None:
     assert by_group["android"]["baseline_engine_id"] == "hbox_mv"
     assert by_group["pc"]["overall_score"] > 100.0
     assert by_group["android"]["overall_score"] > 100.0
-    assert by_group["pc"]["scoring_version"] == "2.1"
-    assert by_group["android"]["scoring_version"] == "2.1"
+    assert by_group["pc"]["scoring_version"] == "1.0"
+    assert by_group["android"]["scoring_version"] == "1.0"
     assert set(by_group["pc"]["subscores"]) == {
         "load",
         "smoothness",
@@ -572,7 +576,7 @@ def test_lwsmf_scoring_config_compares_candidate_to_steam_original() -> None:
     config = load_scoring_config(path)
 
     assert config["spec_version"] == "1.1"
-    assert config["scoring_version"] == "2.1"
+    assert config["scoring_version"] == "1.0"
     assert config["candidate_engine_id"] == "lwsmf"
     assert config["baseline_engines"] == {
         "pc": "lwsmf_steam_original",
@@ -898,7 +902,7 @@ def _rpt01_config() -> dict:
     return {
         "score_floor": 25.0,
         "score_cap": 400.0,
-        "scoring_version": "2.1",
+        "scoring_version": "1.0",
         "baseline_engines": {"pc": "wolf_original"},
         "candidate_engine_id": "imouto_life_monochrome",
         "groups": {
@@ -962,3 +966,206 @@ def test_rpt01_scoring_falls_back_to_config_target_fps_when_missing() -> None:
     metric = scores[0]["subscores"]["fps"]["metrics"][0]
     assert metric["target_fps"] == 60.0
     assert metric["score"] == pytest.approx(100.0)
+
+
+def _metric_map_for_group(config: dict, group: str) -> dict[str, dict]:
+    return {
+        metric["id"]: metric
+        for subscore in config["groups"][group]["subscores"].values()
+        for metric in subscore["metrics"]
+    }
+
+
+def test_v1_0_scoring_version_and_metric_sets_complete() -> None:
+    root = Path(__file__).resolve().parents[1]
+    main_path = root / "configs" / "scoring_weights.json"
+    lwsmf_path = root / "configs" / "scoring_weights_lwsmf.json"
+
+    config = load_scoring_config(main_path)
+    assert config["scoring_version"] == "1.0"
+    assert config["score_floor"] == 25.0
+    assert config["score_cap"] == 400.0
+    assert config["jitter_threshold"] == 0.15
+    assert config["baseline_engines"] == {"pc": "wolf_original", "android": "hbox_mv"}
+    assert config["candidate_engine_id"] == "imouto_life_monochrome"
+
+    expected_load = {"s1_cold_start_tti", "s2_save_load", "s3b_night_ui_open"}
+    expected_smooth = {
+        "s3a_low_1pct_fps",
+        "s3b_low_1pct_fps",
+        "s2_p99_frame_ms",
+        "s3a_p99_frame_ms",
+        "s3b_p99_frame_ms",
+        "s3a_jank_1_5x_pct",
+        "s3b_jank_1_5x_pct",
+        "s3b_max_frame_ms",
+    }
+    expected_pc_eff = {
+        "s2_ram_median_mb",
+        "s3b_ram_peak_mb",
+        "s3b_vram_median_mb",
+        "s3a_cpu_avg_pct",
+        "s3b_cpu_avg_pct",
+    }
+    pc_subs = config["groups"]["pc"]["subscores"]
+    assert config["groups"]["pc"]["weights"] == {
+        "load": 0.3, "smoothness": 0.4, "efficiency": 0.3,
+    }
+    assert {m["id"] for m in pc_subs["load"]["metrics"]} == expected_load
+    assert {m["id"] for m in pc_subs["smoothness"]["metrics"]} == expected_smooth
+    assert {m["id"] for m in pc_subs["efficiency"]["metrics"]} == expected_pc_eff
+    assert sum(len(s["metrics"]) for s in pc_subs.values()) == 16
+
+    a_subs = config["groups"]["android"]["subscores"]
+    expected_a_eff = {
+        "s2_ram_median_mb", "s3b_ram_peak_mb",
+        "s3a_cpu_avg_pct", "s3b_cpu_avg_pct",
+    }
+    assert config["groups"]["android"]["weights"] == {
+        "load": 0.25, "smoothness": 0.3,
+        "efficiency": 0.2, "power_thermal": 0.25,
+    }
+    assert {m["id"] for m in a_subs["load"]["metrics"]} == expected_load
+    assert {m["id"] for m in a_subs["smoothness"]["metrics"]} == expected_smooth
+    assert {m["id"] for m in a_subs["efficiency"]["metrics"]} == expected_a_eff
+    assert {m["id"] for m in a_subs["power_thermal"]["metrics"]} == {
+        "s4_net_power_mw", "s4_temp_delta_c", "s4_late_1pct_fps_ratio",
+    }
+    assert sum(len(s["metrics"]) for s in a_subs.values()) == 18
+
+    a_pt = {m["id"]: m for m in a_subs["power_thermal"]["metrics"]}
+    late = a_pt["s4_late_1pct_fps_ratio"]
+    assert late["metric"] == "power_thermal.late_1pct_fps_ratio"
+    assert late["mode"] == "deficit_from_one"
+    assert late["direction"] == "higher"
+    assert late["delta"] == pytest.approx(0.03)
+    assert late["gamma"] == pytest.approx(0.6)
+
+    lw = load_scoring_config(lwsmf_path)
+    assert lw["scoring_version"] == "1.0"
+    assert lw["baseline_engines"] == {"pc": "lwsmf_steam_original"}
+    assert lw["candidate_engine_id"] == "lwsmf"
+    assert sum(len(s["metrics"]) for s in lw["groups"]["pc"]["subscores"].values()) == 16
+
+
+def test_deficit_from_one_formula_boundaries_monotonicity_and_clamps() -> None:
+    kwargs = dict(mode="deficit_from_one", delta=0.03, gamma=0.6)
+    equal = calculate_metric_score(0.85, 0.85, **kwargs)
+    assert equal.raw_score == pytest.approx(100.0)
+    assert equal.score == pytest.approx(100.0)
+
+    b, c, delta, gamma = 0.80, 0.90, 0.03, 0.6
+    exact = calculate_metric_score(b, c, mode="deficit_from_one", delta=delta, gamma=gamma)
+    expected_raw = 100.0 * (((1.0 - b + delta) / (1.0 - c + delta)) ** gamma)
+    assert exact.raw_score == pytest.approx(expected_raw)
+    assert exact.effective_baseline == pytest.approx(0.80)
+    assert exact.effective_candidate == pytest.approx(0.90)
+
+    # Higher full-score ratio (closer to 1.0) must yield higher score.
+    scores_seq = [
+        calculate_metric_score(0.7, cand, **kwargs).score
+        for cand in (0.4, 0.6, 0.8, 0.95, 1.0)
+    ]
+    assert all(
+        scores_seq[i] < scores_seq[i + 1] for i in range(len(scores_seq) - 1)
+    )
+
+    # Out-of-range inputs are clamped into [0, 1].
+    clamped_up = calculate_metric_score(-0.3, 1.4, **kwargs)
+    direct_up = calculate_metric_score(0.0, 1.0, **kwargs)
+    assert clamped_up.effective_baseline == pytest.approx(0.0)
+    assert clamped_up.effective_candidate == pytest.approx(1.0)
+    assert clamped_up.raw_score == pytest.approx(direct_up.raw_score)
+    assert clamped_up.capped is True
+    assert clamped_up.score == 400.0
+
+    clamped_low_inputs = calculate_metric_score(1.4, -0.3, **kwargs)
+    assert clamped_low_inputs.effective_baseline == pytest.approx(1.0)
+    assert clamped_low_inputs.effective_candidate == pytest.approx(0.0)
+    assert clamped_low_inputs.clamped_low is True
+    assert clamped_low_inputs.score == 25.0
+
+    floor = calculate_metric_score(
+        1.0, 0.0, mode="deficit_from_one", delta=0.01, gamma=1.0
+    )
+    assert floor.clamped_low is True
+    assert floor.score == 25.0
+
+    with pytest.raises(ValueError):
+        calculate_metric_score(0.8, 0.9, mode="deficit_from_one", delta=0.0, gamma=0.6)
+    with pytest.raises(ValueError):
+        calculate_metric_score(0.8, 0.9, mode="deficit_from_one", delta=0.03, gamma=0.0)
+
+
+def _pc_record_with_ram_source(run_id: str, source: str | None, *, omit: bool = False) -> RunRecord:
+    collection: dict = {"presentmon_target_fps": 60.0}
+    if not omit:
+        collection["ram_metric_source"] = source
+    return RunRecord(
+        run_dir=Path(run_id),
+        meta={
+            "run_id": run_id,
+            "platform_group": "pc",
+            "engine_id": "wolf_original",
+            "workload_id": "S2",
+            "collection": collection,
+        },
+        summary={"frame_pacing": {"avg_fps": 60.0, "p99_frame_ms": 20.0}},
+    )
+
+
+@pytest.mark.parametrize("other_kind", ["legacy", "missing", "none_value"])
+def test_ram_metric_source_mixed_batches_fail_closed(other_kind: str) -> None:
+    new_records = [
+        _pc_record_with_ram_source("new_1", "win32_working_set_shared0_pages"),
+        _pc_record_with_ram_source("new_2", "win32_working_set_shared0_pages"),
+    ]
+    if other_kind == "legacy":
+        other = _pc_record_with_ram_source("old_1", "psutil_privateusage_legacy")
+    elif other_kind == "missing":
+        other = _pc_record_with_ram_source("old_2", None, omit=True)
+    else:
+        other = _pc_record_with_ram_source("old_3", None)
+
+    with pytest.raises(ScoringError, match="ram_metric_source"):
+        aggregate_records([*new_records, other])
+
+
+def test_ram_metric_source_uniform_and_cli_fail_closed(tmp_path: Path) -> None:
+    import scripts.report.aggregate as agg_mod
+
+    uniform = [
+        _pc_record_with_ram_source("u1", "win32_working_set_shared0_pages"),
+        _pc_record_with_ram_source("u2", "win32_working_set_shared0_pages"),
+    ]
+    assert aggregate_records(uniform)
+
+    raw_root = tmp_path / "mixed_raw"
+    write_sample_raw_data(raw_root, inject_jitter=False)
+    meta_path = next(raw_root.glob("sample_pc_wolf_original_S1_r1/run_meta.json"))
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["collection"]["ram_metric_source"] = "psutil_privateusage_legacy"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    with pytest.raises(ScoringError, match="ram_metric_source"):
+        aggregate_directory(raw_root, DEFAULT_WEIGHTS_PATH)
+
+    out_json = tmp_path / "should_not_exist.json"
+    rc = agg_mod.main([
+        "--input", str(raw_root),
+        "--weights", str(DEFAULT_WEIGHTS_PATH),
+        "--output", str(out_json),
+    ])
+    assert rc == 1
+    assert not out_json.exists()
+
+    # Baseline-vs-candidate cross-end mismatch (both runs individually valid markers) also fails.
+    raw_root2 = tmp_path / "cross_end_raw"
+    write_sample_raw_data(raw_root2, inject_jitter=False)
+    for rmeta_path in raw_root2.rglob("run_meta.json"):
+        m = json.loads(rmeta_path.read_text(encoding="utf-8"))
+        if m["engine_id"] == "imouto_life_monochrome":
+            m["collection"]["ram_metric_source"] = "psutil_privateusage_legacy"
+            rmeta_path.write_text(json.dumps(m, ensure_ascii=False, indent=2), encoding="utf-8")
+    with pytest.raises(ScoringError, match="ram_metric_source"):
+        aggregate_directory(raw_root2, DEFAULT_WEIGHTS_PATH)

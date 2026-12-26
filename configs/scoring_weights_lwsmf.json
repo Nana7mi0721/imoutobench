@@ -1,7 +1,7 @@
 {
   "suite": "ImoutoBench",
   "spec_version": "1.1",
-  "scoring_version": "2.1",
+  "scoring_version": "1.0",
   "score_floor": 25.0,
   "score_cap": 400.0,
   "jitter_threshold": 0.15,
@@ -9,14 +9,18 @@
     "frame_pacing.avg_fps": 0.5,
     "frame_pacing.low_1pct_fps": 0.8,
     "frame_pacing.p99_frame_ms": 0.3,
+    "frame_pacing.max_frame_ms": 4.0,
+    "frame_pacing.jank_gt_1_5x_budget_pct": 0.5,
     "latency_ms.cold_start_tti": 15.0,
     "latency_ms.save_load": 10.0,
     "latency_ms.night_ui_open": 8.0,
     "resources.ram_or_pss_median_mb": 8.0,
     "resources.ram_or_pss_peak_mb": 10.0,
+    "resources.vram_median_mb": 24.0,
     "resources.cpu_avg_pct": 0.15,
     "power_thermal.net_power_mw": 40.0,
-    "power_thermal.temp_delta_c": 0.5
+    "power_thermal.temp_delta_c": 0.5,
+    "power_thermal.late_1pct_fps_ratio": 0.03
   },
   "baseline_engines": {
     "pc": "lwsmf_steam_original"
@@ -58,7 +62,7 @@
               "metric": "latency_ms.night_ui_open",
               "direction": "lower",
               "mode": "damped_lower",
-              "delta": 50.0,
+              "delta": 30.0,
               "gamma": 0.8
             }
           ]
@@ -71,45 +75,23 @@
               "id": "s3a_low_1pct_fps",
               "workload_id": "S3a",
               "metric": "frame_pacing.low_1pct_fps",
-              "direction": "higher",
+              "direction": "lower",
               "mode": "ratio_deficit",
-              "pace_metric": "frame_pacing.avg_fps",
-              "target_fps": 60.0,
               "delta": 0.02,
-              "gamma": 0.55
+              "gamma": 0.55,
+              "pace_metric": "frame_pacing.avg_fps",
+              "target_fps": 60.0
             },
             {
               "id": "s3b_low_1pct_fps",
               "workload_id": "S3b",
               "metric": "frame_pacing.low_1pct_fps",
-              "direction": "higher",
+              "direction": "lower",
               "mode": "ratio_deficit",
-              "pace_metric": "frame_pacing.avg_fps",
-              "target_fps": 60.0,
               "delta": 0.02,
-              "gamma": 0.55
-            },
-            {
-              "id": "s3a_p99_frame_ms",
-              "workload_id": "S3a",
-              "metric": "frame_pacing.p99_frame_ms",
-              "direction": "lower",
-              "mode": "excess_over_floor",
+              "gamma": 0.55,
               "pace_metric": "frame_pacing.avg_fps",
-              "target_fps": 60.0,
-              "delta": 0.5,
-              "gamma": 0.55
-            },
-            {
-              "id": "s3b_p99_frame_ms",
-              "workload_id": "S3b",
-              "metric": "frame_pacing.p99_frame_ms",
-              "direction": "lower",
-              "mode": "excess_over_floor",
-              "pace_metric": "frame_pacing.avg_fps",
-              "target_fps": 60.0,
-              "delta": 0.5,
-              "gamma": 0.55
+              "target_fps": 60.0
             },
             {
               "id": "s2_p99_frame_ms",
@@ -117,10 +99,61 @@
               "metric": "frame_pacing.p99_frame_ms",
               "direction": "lower",
               "mode": "excess_over_floor",
-              "pace_metric": "frame_pacing.avg_fps",
-              "target_fps": 60.0,
               "delta": 0.5,
+              "gamma": 0.55,
+              "pace_metric": "frame_pacing.avg_fps",
+              "target_fps": 60.0
+            },
+            {
+              "id": "s3a_p99_frame_ms",
+              "workload_id": "S3a",
+              "metric": "frame_pacing.p99_frame_ms",
+              "direction": "lower",
+              "mode": "excess_over_floor",
+              "delta": 0.5,
+              "gamma": 0.55,
+              "pace_metric": "frame_pacing.avg_fps",
+              "target_fps": 60.0
+            },
+            {
+              "id": "s3b_p99_frame_ms",
+              "workload_id": "S3b",
+              "metric": "frame_pacing.p99_frame_ms",
+              "direction": "lower",
+              "mode": "excess_over_floor",
+              "delta": 0.5,
+              "gamma": 0.55,
+              "pace_metric": "frame_pacing.avg_fps",
+              "target_fps": 60.0
+            },
+            {
+              "id": "s3a_jank_1_5x_pct",
+              "workload_id": "S3a",
+              "metric": "frame_pacing.jank_gt_1_5x_budget_pct",
+              "direction": "lower",
+              "mode": "damped_lower",
+              "delta": 1.0,
               "gamma": 0.55
+            },
+            {
+              "id": "s3b_jank_1_5x_pct",
+              "workload_id": "S3b",
+              "metric": "frame_pacing.jank_gt_1_5x_budget_pct",
+              "direction": "lower",
+              "mode": "damped_lower",
+              "delta": 1.0,
+              "gamma": 0.55
+            },
+            {
+              "id": "s3b_max_frame_ms",
+              "workload_id": "S3b",
+              "metric": "frame_pacing.max_frame_ms",
+              "direction": "lower",
+              "mode": "excess_over_floor",
+              "delta": 4.0,
+              "gamma": 0.45,
+              "pace_metric": "frame_pacing.avg_fps",
+              "target_fps": 60.0
             }
           ]
         },
@@ -134,7 +167,7 @@
               "metric": "resources.ram_or_pss_median_mb",
               "direction": "lower",
               "mode": "damped_lower",
-              "delta": 32.0,
+              "delta": 16.0,
               "gamma": 0.7
             },
             {
@@ -143,7 +176,25 @@
               "metric": "resources.ram_or_pss_peak_mb",
               "direction": "lower",
               "mode": "damped_lower",
-              "delta": 32.0,
+              "delta": 16.0,
+              "gamma": 0.7
+            },
+            {
+              "id": "s3b_vram_median_mb",
+              "workload_id": "S3b",
+              "metric": "resources.vram_median_mb",
+              "direction": "lower",
+              "mode": "damped_lower",
+              "delta": 64.0,
+              "gamma": 0.6
+            },
+            {
+              "id": "s3a_cpu_avg_pct",
+              "workload_id": "S3a",
+              "metric": "resources.cpu_avg_pct",
+              "direction": "lower",
+              "mode": "damped_lower",
+              "delta": 0.5,
               "gamma": 0.7
             },
             {
@@ -152,7 +203,7 @@
               "metric": "resources.cpu_avg_pct",
               "direction": "lower",
               "mode": "damped_lower",
-              "delta": 0.50,
+              "delta": 0.5,
               "gamma": 0.7
             }
           ]

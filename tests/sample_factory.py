@@ -404,13 +404,13 @@ def _summary(
         "max_frame_ms": profile["max"] * factor,
         "jank_gt_16_67ms_pct": profile["jank16"] * factor,
         "jank_gt_33_33ms_pct": profile["jank33"] * factor,
+        "jank_gt_1_5x_budget_pct": profile["jank33"] * factor,
     }
     if platform_group == "pc":
         target_fps = 60.0
         frame_budget_ms = 1000.0 / target_fps
         frame_pacing.update(
             {
-                "jank_gt_1_5x_budget_pct": profile["jank33"] * factor,
                 "target_fps": target_fps,
                 "frame_budget_ms": frame_budget_ms,
                 "jank_gt_1_5x_budget_threshold_ms": (
@@ -498,6 +498,11 @@ def write_sample_raw_data(
                             else "warm"
                         ),
                         "device": dict(DEVICES[platform_group]),
+                        "collection": {
+                            "ram_metric_source": (
+                                "win32_working_set_shared0_pages"
+                            ),
+                        },
                     }
                     summary = _summary(
                         platform_group,

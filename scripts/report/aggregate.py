@@ -35,7 +35,12 @@ METRIC_SECTIONS = (
     "power_thermal",
 )
 VALID_SCORING_MODES = frozenset(
-    {"ratio_deficit", "excess_over_floor", "damped_lower"}
+    {
+        "ratio_deficit",
+        "excess_over_floor",
+        "damped_lower",
+        "deficit_from_one",
+    }
 )
 IGNORED_DIR_NAMES = frozenset({"_quarantine"})
 STEADY_STATE_WORKLOADS = frozenset({"S2", "S3a", "S3b"})
@@ -404,6 +409,32 @@ def scored_metrics_by_group_scenario(
     return scored
 
 
+def _enforce_pc_ram_metric_source_consistency(
+    records: Sequence[RunRecord],
+) -> None:
+    sources: set[str | None] = set()
+    for record in records:
+        if record.meta.get("platform_group") != "pc":
+            continue
+        collection = record.meta.get("collection")
+        raw_source = (
+            collection.get("ram_metric_source")
+            if isinstance(collection, Mapping)
+            else None
+        )
+        sources.add(None if raw_source is None else str(raw_source))
+    if len(sources) > 1:
+        labels = sorted(
+            "<missing>" if source is None else source for source in sources
+        )
+        raise ScoringError(
+            "mixed PC ram_metric_source values in aggregation set; refusing "
+            "to mix different RAM metric definitions (e.g. "
+            "win32_working_set_shared0_pages with legacy or missing source): "
+            + ", ".join(labels)
+        )
+
+
 def aggregate_records(
     records: Sequence[RunRecord],
     jitter_threshold: float = 0.15,
@@ -412,6 +443,7 @@ def aggregate_records(
     ) = None,
     jitter_abs_deadbands: Mapping[str, float] | None = None,
 ) -> list[dict[str, Any]]:
+    _enforce_pc_ram_metric_source_consistency(records)
     if not math.isfinite(jitter_threshold) or jitter_threshold <= 0.0:
         raise ValueError("jitter_threshold must be a finite number > 0")
     deadbands = _normalize_jitter_abs_deadbands(jitter_abs_deadbands)
@@ -545,7 +577,7 @@ def load_scoring_config(path: str | Path = DEFAULT_WEIGHTS_PATH) -> dict[str, An
             f"scoring config must declare suite={SUITE_NAME!r} "
             f"and spec_version={SPEC_VERSION!r}"
         )
-    scoring_version = config.get("scoring_version", "2.0")
+    scoring_version = config.get("scoring_version", "1.0")
     if not isinstance(scoring_version, str) or not scoring_version.strip():
         raise ScoringError("scoring config scoring_version must be a non-empty string")
     for key in ("score_floor", "score_cap", "jitter_threshold"):
@@ -655,6 +687,10 @@ def _validate_metric_config(
         raise ScoringError(
             f"{context}/{metric.get('id', '?')}: "
             "gamma must be a finite number in (0, 1]"
+        )
+    if mode == "deficit_from_one" and metric.get("direction") != "higher":
+        raise ScoringError(
+            f"{context}/{metric.get('id', '?')}: deficit_from_one requires direction='higher'"
         )
     if mode in {"ratio_deficit", "excess_over_floor"}:
         pace_metric = metric.get("pace_metric")
@@ -797,6 +833,16 @@ def calculate_metric_score(
             )
             ** gamma_value
         )
+    elif mode == "deficit_from_one":
+        effective_baseline = max(0.0, min(1.0, baseline))
+        effective_candidate = max(0.0, min(1.0, candidate))
+        raw_score = 100.0 * (
+            (
+                (1.0 - effective_baseline + delta_value)
+                / (1.0 - effective_candidate + delta_value)
+            )
+            ** gamma_value
+        )
     else:
         effective_baseline = max(0.0, baseline)
         effective_candidate = max(0.0, candidate)
@@ -883,7 +929,7 @@ def evaluate_scores(
     }
     score_floor = float(config["score_floor"])
     score_cap = float(config["score_cap"])
-    scoring_version = str(config.get("scoring_version", "2.0"))
+    scoring_version = str(config.get("scoring_version", "1.0"))
     baseline_engines = config["baseline_engines"]
     candidate_engine = str(config["candidate_engine_id"])
     results: list[dict[str, Any]] = []
@@ -1159,7 +1205,7 @@ def build_aggregate_payload(
     bundle: AggregateBundle,
     scores: Sequence[Mapping[str, Any]],
     weights_path: str | Path,
-    scoring_version: str = "2.0",
+    scoring_version: str = "1.0",
 ) -> dict[str, Any]:
     return {
         "suite": SUITE_NAME,
@@ -1204,7 +1250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             bundle,
             scores,
             args.weights,
-            scoring_version=str(config.get("scoring_version", "2.0")),
+            scoring_version=str(config.get("scoring_version", "1.0")),
         )
     except (OSError, ValueError, SchemaValidationError, ScoringError) as exc:
         print(f"aggregate failed: {exc}", file=sys.stderr)
