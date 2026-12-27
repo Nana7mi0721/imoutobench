@@ -1133,6 +1133,7 @@ def _write_resource_csv(
                 "pids",
                 "process_names",
                 "total_pss_mb",
+                "private_dirty_mb",
                 "native_heap_mb",
                 "graphics_mb",
                 "egl_mtrack_mb",
@@ -1151,6 +1152,7 @@ def _write_resource_csv(
                     ";".join(str(pid) for pid in sample.pids),
                     ";".join(sample.process_names),
                     f"{fields['pss_total_mb']:.6f}",
+                    f"{fields['private_dirty_mb']:.6f}",
                     f"{fields['native_heap_mb']:.6f}",
                     f"{fields['graphics_mb']:.6f}",
                     f"{fields['egl_mtrack_mb']:.6f}",
@@ -1343,6 +1345,35 @@ def _resolve_d2_settings(
     )
 
 
+def _save_detected_frame_png(
+    video_path: Path, frame_index: int, output_path: Path
+) -> None:
+    import cv2
+
+    capture = cv2.VideoCapture(str(video_path))
+    if not capture.isOpened():
+        capture.release()
+        raise CollectionError(
+            f"cannot reopen D2 video for detected frame: {video_path}"
+        )
+    try:
+        frame = None
+        for index in range(frame_index + 1):
+            ok, current = capture.read()
+            if not ok:
+                raise CollectionError(
+                    f"D2 video ended before detected frame {frame_index} "
+                    f"(stopped at {index}): {video_path}"
+                )
+            frame = current
+        if frame is None or not cv2.imwrite(str(output_path), frame):
+            raise CollectionError(
+                f"failed to write D2 detected frame image: {output_path}"
+            )
+    finally:
+        capture.release()
+
+
 def _analyze_d2_video(
     d2: D2Settings | None,
     video_path: Path,
@@ -1394,6 +1425,12 @@ def _analyze_d2_video(
         )
     except TtiDetectionError as exc:
         raise CollectionError(f"D2 video analysis failed: {exc}") from exc
+    if detection.detected_frame_index is not None:
+        _save_detected_frame_png(
+            video_path,
+            detection.detected_frame_index,
+            video_path.parent / "d2_detected_frame.png",
+        )
     return D2Capture(
         video_path=video_path,
         event_offset_ms=offset_ms,
@@ -1592,6 +1629,7 @@ def _resource_metrics(
         }
     )
     breakdown_names = (
+        "private_dirty_mb",
         "native_heap_mb",
         "graphics_mb",
         "egl_mtrack_mb",
@@ -1616,6 +1654,18 @@ def _resource_metrics(
     diagnostics = {
         "resource_sample_count": len(samples),
         "process_names": all_names,
+        "private_dirty_median_mb": float(
+            statistics.median(
+                sample.memory.private_dirty_kb / KB_DIVISOR
+                for sample in samples
+            )
+        ),
+        "private_dirty_peak_mb": float(
+            max(
+                sample.memory.private_dirty_kb / KB_DIVISOR
+                for sample in samples
+            )
+        ),
         "breakdown_median_mb": breakdown_medians,
     }
     return metrics, diagnostics

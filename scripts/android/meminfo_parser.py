@@ -23,6 +23,7 @@ class ProcessMemory:
     gl_mtrack_kb: int
     dalvik_art_kb: int
     unknown_ashmem_webview_kb: int
+    private_dirty_kb: int = 0
 
 
 @dataclass(frozen=True)
@@ -35,10 +36,12 @@ class MemorySnapshot:
     gl_mtrack_kb: int
     dalvik_art_kb: int
     unknown_ashmem_webview_kb: int
+    private_dirty_kb: int = 0
 
     def to_resource_fields(self) -> dict[str, float]:
         return {
             "pss_total_mb": self.total_pss_kb / KB_TO_MB,
+            "private_dirty_mb": self.private_dirty_kb / KB_TO_MB,
             "native_heap_mb": self.native_heap_kb / KB_TO_MB,
             "graphics_mb": self.graphics_kb / KB_TO_MB,
             "egl_mtrack_mb": self.egl_mtrack_kb / KB_TO_MB,
@@ -67,6 +70,10 @@ _APP_SUMMARY_VALUE_PATTERN = re.compile(
 )
 _TABLE_VALUE_PATTERN = re.compile(
     r"^\s*([A-Za-z][A-Za-z0-9 /._+-]*?)\s+([\d,]+)(?:\s|$)",
+    re.MULTILINE,
+)
+_PRIVATE_DIRTY_TOTAL_PATTERN = re.compile(
+    r"^\s*TOTAL(?:\s+PSS)?\s+([\d,]+)\s+([\d,]+)(?:\s|$)",
     re.MULTILINE,
 )
 _PACKAGE_UID_PATTERN = re.compile(r"\buserId=(\d+)\b")
@@ -152,6 +159,14 @@ def _parse_section(pid: int, process_name: str, body: str) -> ProcessMemory:
         unknown_ashmem_webview_kb = _first(table, "Unknown")
     unknown_ashmem_webview_kb += _first(table, "Ashmem")
     unknown_ashmem_webview_kb += _first(table, "WebView")
+    private_dirty_matches = list(
+        _PRIVATE_DIRTY_TOTAL_PATTERN.finditer(table_body)
+    )
+    private_dirty_kb = (
+        int(private_dirty_matches[-1].group(2).replace(",", ""))
+        if private_dirty_matches
+        else 0
+    )
     return ProcessMemory(
         pid=pid,
         process_name=process_name,
@@ -162,6 +177,7 @@ def _parse_section(pid: int, process_name: str, body: str) -> ProcessMemory:
         gl_mtrack_kb=gl_mtrack_kb,
         dalvik_art_kb=dalvik_art_kb,
         unknown_ashmem_webview_kb=unknown_ashmem_webview_kb,
+        private_dirty_kb=private_dirty_kb,
     )
 
 
@@ -200,6 +216,7 @@ def parse_meminfo_output(output: str) -> MemorySnapshot:
         unknown_ashmem_webview_kb=sum(
             item.unknown_ashmem_webview_kb for item in processes
         ),
+        private_dirty_kb=sum(item.private_dirty_kb for item in processes),
     )
 
 

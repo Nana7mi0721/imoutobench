@@ -139,6 +139,14 @@ def test_surfaceflinger_ring_buffer_dedupes_and_counts_dropped_frames() -> None:
     assert analysis.dropped_frame_rate_pct == pytest.approx(
         100.0 * 1 / 599
     )
+    assert analysis.metrics["jank_gt_1_5x_budget_pct"] == pytest.approx(
+        100.0 * 1 / 598
+    )
+    assert analysis.metrics["target_fps"] == pytest.approx(60.0)
+    assert analysis.metrics["frame_budget_ms"] == pytest.approx(1000.0 / 60.0)
+    assert analysis.metrics[
+        "jank_gt_1_5x_budget_threshold_ms"
+    ] == pytest.approx(25.0)
     assert set(analysis.metrics) == {
         "sample_frames",
         "avg_fps",
@@ -148,6 +156,10 @@ def test_surfaceflinger_ring_buffer_dedupes_and_counts_dropped_frames() -> None:
         "max_frame_ms",
         "jank_gt_16_67ms_pct",
         "jank_gt_33_33ms_pct",
+        "jank_gt_1_5x_budget_pct",
+        "target_fps",
+        "frame_budget_ms",
+        "jank_gt_1_5x_budget_threshold_ms",
     }
 
 
@@ -235,9 +247,97 @@ Unknown:                  50
     assert snapshot.gl_mtrack_kb == 500
     assert snapshot.dalvik_art_kb == 375
     assert snapshot.unknown_ashmem_webview_kb == 2_150
+    assert snapshot.private_dirty_kb == 1_700
     assert snapshot.to_resource_fields()["pss_total_mb"] == pytest.approx(
         20_000 / 1024.0
     )
+    assert snapshot.to_resource_fields()[
+        "private_dirty_mb"
+    ] == pytest.approx(1_700 / 1024.0)
+
+
+def test_analyze_d2_video_writes_exact_detected_frame_png(tmp_path: Path) -> None:
+    import cv2
+    import numpy as np
+
+    from scripts.android.run_android_bench import _analyze_d2_video
+
+    video_path = tmp_path / "d2_test.avi"
+    writer = cv2.VideoWriter(
+        str(video_path),
+        cv2.VideoWriter_fourcc(*"MJPG"),
+        10.0,
+        (64, 64),
+    )
+    assert writer.isOpened()
+    yy, xx = np.mgrid[0:64, 0:64]
+    checker = (((xx // 8) + (yy // 8)) % 2).astype(np.float32)
+    texture = np.clip(
+        40 + 160 * checker + 0.8 * xx + 0.4 * yy, 0, 255
+    ).astype(np.uint8)
+    pattern = np.stack([texture, texture, texture], axis=-1)
+    frames = [
+        np.full((64, 64, 3), value, dtype=np.uint8)
+        for value in (10, 20, 30)
+    ] + [pattern.copy() for _ in range(3)] + [
+        np.full((64, 64, 3), 210, dtype=np.uint8)
+    ]
+    for frame in frames:
+        writer.write(frame)
+    writer.release()
+
+    ref_path = tmp_path / "ref.png"
+    cv2.imwrite(str(ref_path), pattern)
+    settings = D2Settings(
+        kind="cold_start_tti",
+        reference_image=ref_path,
+        record_seconds=5.0,
+        roi=None,
+        mse_threshold=100.0,
+        ssim_threshold=0.98,
+        consecutive_frames=3,
+    )
+    capture = _analyze_d2_video(
+        settings,
+        video_path,
+        event_offset_ms=0.0,
+        event_offset_source="test",
+        event_offset_override_ms=None,
+    )
+    assert capture.detected_frame_index == 3
+    saved = cv2.imread(str(tmp_path / "d2_detected_frame.png"))
+    assert saved is not None
+    assert np.mean(np.abs(saved.astype(float) - frames[3].astype(float))) < 1.0
+
+
+def test_meminfo_parses_android15_private_dirty_and_graphics_columns() -> None:
+    output = """
+** MEMINFO in pid 32428 [com.inusuku.imoutolife] **
+                   Pss  Private  Private  SwapPss      Rss     Heap     Heap     Heap
+                 Total    Dirty    Clean    Dirty    Total     Size    Alloc     Free
+                ------   ------   ------   ------   ------   ------   ------   ------
+  Native Heap    43236    43220        0       30    44356    59904    52823     7080
+  Dalvik Heap     1604     1596        0       66     2192    15378     3090    12288
+      Gfx dev     3908     3908        0        0     3912
+    EGL mtrack    90684    90684        0        0    90684
+    GL mtrack      576      576        0        0      576
+      Unknown     8868     8788       52        1     9448
+        TOTAL   195577   162124    14148      161   317448    75282    55913    19368
+
+ App Summary
+           Java Heap:    11980
+         Native Heap:    43220
+              Graphics:    95168
+               Unknown:    10824
+           TOTAL PSS:   195577            TOTAL RSS:   317448
+"""
+    snapshot = parse_meminfo_output(output)
+    assert snapshot.total_pss_kb == 195_577
+    assert snapshot.private_dirty_kb == 162_124
+    assert snapshot.native_heap_kb == 43_220
+    assert snapshot.graphics_kb == 95_168
+    assert snapshot.egl_mtrack_kb == 90_684
+    assert snapshot.gl_mtrack_kb == 576
 
 
 def test_meminfo_process_selection_includes_shared_uid_webview_renderer() -> None:

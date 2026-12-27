@@ -125,6 +125,7 @@
         "post_checks": [
           "bedroom"
         ],
+        "note": "Rust shell WO-UI-06 modal: row tap opens 3-button modal; load via left button [0.350063, 0.642361] (d2_event before confirm tap). Recovery modal dismissed via right back-to-title button.",
         "steps": [
           {
             "action": "wait_for_reference",
@@ -132,7 +133,7 @@
               "title",
               "recovery_dialog"
             ],
-            "timeout_seconds": 15.0,
+            "timeout_seconds": 20.0,
             "poll_interval_seconds": 0.3,
             "label": "wait for title or recovery dialog"
           },
@@ -140,21 +141,21 @@
             "action": "tap_if_reference_matches",
             "check": "recovery_dialog",
             "at": [
-              0.573232,
-              0.630556
+              0.574968,
+              0.642361
             ],
-            "label": "return interrupted session to title when recovery dialog is visible"
+            "label": "tap recovery modal back-to-title button"
           },
           {
             "action": "sleep",
-            "seconds": 1.8
+            "seconds": 2.0
           },
           {
             "action": "wait_for_reference",
             "checks": [
               "title"
             ],
-            "timeout_seconds": 10.0,
+            "timeout_seconds": 15.0,
             "poll_interval_seconds": 0.3,
             "label": "wait for title after recovery dismissal"
           },
@@ -168,24 +169,24 @@
           },
           {
             "action": "sleep",
-            "seconds": 1.2
+            "seconds": 1.5
           },
           {
             "action": "tap",
             "at": [
               0.378788,
-              0.25
+              0.242708
             ],
-            "label": "select save data 1"
+            "label": "select save data 1 row"
           },
           {
             "action": "sleep",
-            "seconds": 0.7
+            "seconds": 0.8
           },
           {
             "action": "tap",
             "at": [
-              0.426136,
+              0.350063,
               0.642361
             ],
             "d2_event": "save_load",
@@ -199,7 +200,7 @@
       },
       "s3a_loop": {
         "period_seconds": 2.0,
-        "note": "Both engines execute one data-overlay open and one close every 2s (two input actions total): HBOX uses KEYCODE_ESCAPE, ILM uses KEYCODE_BACK.",
+        "note": "Rust shell on PJZ110: data overlay takes ~1s to render fully before KEYCODE_BACK can close it cleanly (WO-AND-01 verified: BACK closes overlay without exiting app once open). Tap data overlay, settle 1.0s, KEYCODE_BACK, settle 0.4s inside 2s period.",
         "steps": [
           {
             "action": "tap",
@@ -211,22 +212,22 @@
           },
           {
             "action": "sleep",
-            "seconds": 0.35
+            "seconds": 1.0
           },
           {
             "action": "key",
             "name": "KEYCODE_BACK",
-            "label": "close data overlay"
+            "label": "close data overlay via KEYCODE_BACK"
           },
           {
             "action": "sleep",
-            "seconds": 0.15
+            "seconds": 0.4
           }
         ]
       },
       "s3b_loop": {
         "period_seconds": 2.0,
-        "note": "Both engines execute one night data-overlay open and one close every 2s (two input actions total): HBOX uses KEYCODE_ESCAPE, ILM uses KEYCODE_BACK.",
+        "note": "Rust shell night data-overlay loop: open night data overlay with d2_event on first cycle, settle 1.0s for overlay full render, close with KEYCODE_BACK (WO-AND-01 verified), settle 0.4s; period 2.0s.",
         "steps": [
           {
             "action": "tap",
@@ -239,16 +240,92 @@
           },
           {
             "action": "sleep",
-            "seconds": 0.35
+            "seconds": 1.0
           },
           {
             "action": "key",
             "name": "KEYCODE_BACK",
-            "label": "close night data overlay"
+            "label": "close night data overlay via KEYCODE_BACK"
           },
           {
             "action": "sleep",
-            "seconds": 0.15
+            "seconds": 0.4
+          }
+        ]
+      },
+      "s3b_prepare": {
+        "post_checks": [
+          "load_target"
+        ],
+        "note": "Rust shell direct Day 1 midnight slot 2 load into night bedroom (load_target check) before s3b_loop night overlay loop.",
+        "steps": [
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title",
+              "recovery_dialog"
+            ],
+            "timeout_seconds": 20.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for title or recovery dialog"
+          },
+          {
+            "action": "tap_if_reference_matches",
+            "check": "recovery_dialog",
+            "at": [
+              0.574968,
+              0.642361
+            ],
+            "label": "tap recovery modal back-to-title button"
+          },
+          {
+            "action": "sleep",
+            "seconds": 2.0
+          },
+          {
+            "action": "wait_for_reference",
+            "checks": [
+              "title"
+            ],
+            "timeout_seconds": 15.0,
+            "poll_interval_seconds": 0.3,
+            "label": "wait for title before slot 2 load"
+          },
+          {
+            "action": "tap",
+            "at": [
+              0.252525,
+              0.840278
+            ],
+            "label": "title continue"
+          },
+          {
+            "action": "sleep",
+            "seconds": 1.5
+          },
+          {
+            "action": "tap",
+            "at": [
+              0.378788,
+              0.444097
+            ],
+            "label": "select late-night save data 2 row"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.8
+          },
+          {
+            "action": "tap",
+            "at": [
+              0.350063,
+              0.642361
+            ],
+            "label": "confirm load slot 2 modal button"
+          },
+          {
+            "action": "sleep",
+            "seconds": 4.5
           }
         ]
       }

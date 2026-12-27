@@ -13,6 +13,7 @@ import numpy as np
 INT64_MAX = 9_223_372_036_854_775_807
 JANK_16_67_MS = 16.67
 JANK_33_33_MS = 33.33
+JANK_BUDGET_MULTIPLIER = 1.5
 TARGET_FRAME_RATE_HZ = 60.0
 
 
@@ -267,6 +268,28 @@ def analyze_latency_snapshots(
             "no valid frame intervals remain after trimming"
         )
     metrics = compute_frame_metrics(intervals_ms)
+    target_fps = min(TARGET_FRAME_RATE_HZ, 1_000_000_000.0 / refresh_period_ns)
+    frame_budget_ms = 1000.0 / target_fps
+    jank_gt_1_5x_budget_threshold_ms = (
+        JANK_BUDGET_MULTIPLIER * frame_budget_ms
+    )
+    values = np.asarray(intervals_ms, dtype=np.float64)
+    metrics.update(
+        {
+            "jank_gt_1_5x_budget_pct": float(
+                100.0
+                * np.count_nonzero(
+                    values > jank_gt_1_5x_budget_threshold_ms
+                )
+                / values.size
+            ),
+            "target_fps": target_fps,
+            "frame_budget_ms": frame_budget_ms,
+            "jank_gt_1_5x_budget_threshold_ms": (
+                jank_gt_1_5x_budget_threshold_ms
+            ),
+        }
+    )
     total_slots = len(intervals_ms) + dropped_slots
     dropped_rate_pct = 100.0 * dropped_slots / total_slots
     return SurfaceFlingerAnalysis(

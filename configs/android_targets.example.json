@@ -35,14 +35,21 @@
       "display_name": "Imouto-Life-Monochrome",
       "engine_version": "replace-with-release-version",
       "package_name": "<ILM_PACKAGE_NAME>",
-      "main_activity": "<ILM_MAIN_ACTIVITY>",
-      "surfaceflinger_layer": "<ILM_SURFACEFLINGER_LAYER>",
+      "main_activity": "com.inusuku.imoutolife.MainActivity",
+      "surfaceflinger_layer": "SurfaceView[com.inusuku.imoutolife/com.inusuku.imoutolife.MainActivity](BLAST)",
       "wireless_adb_address": "<DEVICE_IP>:5555",
       "bedroom_reference": null,
       "recovery_dialog_reference": null,
       "d2_reference_overrides": {},
       "load_reference_overrides": {},
-      "workload_overrides": {}
+      "workload_overrides": {
+        "S3b": {
+          "save_entry": "day1_slot2",
+          "prepare_script": "../fixtures/macros/android_s3b_prepare.py",
+          "pre_advance_script": null,
+          "workload_script": "../fixtures/macros/android_s3b_loop.py"
+        }
+      }
     },
     {
       "engine_id": "lwsmf",

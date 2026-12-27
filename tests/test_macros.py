@@ -141,7 +141,7 @@ def test_lwsmf_s3b_prepare_loads_late_night_slot_directly() -> None:
     profiles = load_macro_profiles()
     lwsmf = profiles["lwsmf"]
     assert "s3b_prepare" in lwsmf
-    assert "s3b_prepare" not in profiles["imouto_life_monochrome"]
+    assert "s3b_prepare" in profiles["imouto_life_monochrome"]
     section = lwsmf["s3b_prepare"]
     assert section["post_checks"] == ["load_target"]
     steps = section["steps"]
