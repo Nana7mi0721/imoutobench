@@ -55,6 +55,21 @@ class TtiDetectionResult:
     roi: Roi | None
 
 
+@dataclass(frozen=True)
+class FirstRenderedFrameResult:
+    latency_ms: float
+    detected_frame_index: int
+    detected_timestamp_ms: float
+    event_start_ms: float
+    mean_luma: float
+    std_luma: float
+    nonblack_fraction: float
+    frames_examined: int
+    fps: float | None
+    consecutive_frames: int
+    roi: Roi | None
+
+
 def parse_roi(value: str) -> Roi:
     parts = [part.strip() for part in value.split(",")]
     if len(parts) != 4:
@@ -291,6 +306,137 @@ def detect_stable_reference(
 
     raise StableFrameNotFoundError(
         f"no {consecutive_frames}-frame stable reference run was found in {video_path}"
+    )
+
+
+def detect_first_rendered_frame(
+    video_path: str | Path,
+    *,
+    roi: Roi | None = None,
+    consecutive_frames: int = 3,
+    event_start_ms: float = 0.0,
+    min_luma: float = 3.0,
+    min_std: float = 8.0,
+    min_nonblack_fraction: float = 0.02,
+    trough_luma: float = 40.0,
+    trough_std: float = 8.0,
+    launch_change_mse: float = 1000.0,
+    nonblack_threshold: int = 24,
+    analysis_size: tuple[int, int] = (320, 144),
+    prefer_container_timestamps: bool = False,
+) -> FirstRenderedFrameResult:
+    """Detect the first stable non-black/non-solid engine rendered frame."""
+    if consecutive_frames < 1:
+        raise TtiDetectionError("consecutive_frames must be >= 1")
+    if not math.isfinite(event_start_ms) or event_start_ms < 0.0:
+        raise TtiDetectionError("event_start_ms must be a finite number >= 0")
+    if min_luma < 0.0 or min_std < 0.0 or not 0.0 <= min_nonblack_fraction <= 1.0:
+        raise TtiDetectionError("invalid frame content thresholds")
+
+    capture = cv2.VideoCapture(str(video_path))
+    if not capture.isOpened():
+        capture.release()
+        raise TtiDetectionError(f"cannot open video: {video_path}")
+
+    try:
+        fps_value = float(capture.get(cv2.CAP_PROP_FPS))
+        fps = (
+            fps_value
+            if math.isfinite(fps_value) and fps_value > 0.0
+            else None
+        )
+        stats: list[tuple[float, float, float, float]] = []
+        launch_cut: int | None = None
+        last_small: np.ndarray | None = None
+        frame_index = 0
+        while True:
+            read_ok, frame = capture.read()
+            if not read_ok:
+                break
+            gray = crop_gray(frame, roi)
+            small = cv2.resize(gray, analysis_size, interpolation=cv2.INTER_AREA)
+            mean_luma = float(small.mean())
+            std_luma = float(small.std())
+            nonblack_fraction = float(
+                np.count_nonzero(small > nonblack_threshold) / small.size
+            )
+            step_mse = 0.0
+            if last_small is not None:
+                previous_std, previous_frac = stats[-1][1], stats[-1][2]
+                difference = small.astype(np.float64) - last_small.astype(np.float64)
+                step_mse = float(np.mean(difference * difference))
+                content_before = previous_std > 20.0 and previous_frac > 0.3
+                if (
+                    launch_cut is None
+                    and content_before
+                    and step_mse >= launch_change_mse
+                ):
+                    launch_cut = frame_index
+            last_small = small
+            stats.append((mean_luma, std_luma, nonblack_fraction, step_mse))
+            frame_index += 1
+    finally:
+        capture.release()
+
+    if not stats:
+        raise StableFrameNotFoundError(f"video has no decodable frames: {video_path}")
+
+    search_start = launch_cut if launch_cut is not None else 0
+    trough = next(
+        (
+            index
+            for index in range(search_start, len(stats))
+            if stats[index][0] <= trough_luma and stats[index][1] <= trough_std
+        ),
+        search_start,
+    )
+    run = 0
+    run_start: int | None = None
+    for index in range(trough, len(stats)):
+        mean_luma, std_luma, nonblack_fraction, step_mse = stats[index]
+        valid = (
+            mean_luma >= min_luma
+            and std_luma >= min_std
+            and nonblack_fraction >= min_nonblack_fraction
+        )
+        if valid:
+            if run == 0:
+                run_start = index
+            run += 1
+            if run >= consecutive_frames:
+                assert run_start is not None
+                capture = cv2.VideoCapture(str(video_path))
+                try:
+                    capture.set(cv2.CAP_PROP_POS_FRAMES, run_start)
+                    capture.read()
+                    timestamp_ms = _frame_timestamp_ms(
+                        capture,
+                        run_start,
+                        fps,
+                        prefer_container_timestamps=prefer_container_timestamps,
+                    )
+                finally:
+                    capture.release()
+                return FirstRenderedFrameResult(
+                    latency_ms=max(0.0, timestamp_ms - event_start_ms),
+                    detected_frame_index=run_start,
+                    detected_timestamp_ms=timestamp_ms,
+                    event_start_ms=event_start_ms,
+                    mean_luma=stats[run_start][0],
+                    std_luma=stats[run_start][1],
+                    nonblack_fraction=stats[run_start][2],
+                    frames_examined=len(stats),
+                    fps=fps,
+                    consecutive_frames=consecutive_frames,
+                    roi=roi,
+                )
+        else:
+            run = 0
+            run_start = None
+
+    raise StableFrameNotFoundError(
+        f"no {consecutive_frames}-frame non-black engine frame run was found "
+        f"in {video_path}"
     )
 
 

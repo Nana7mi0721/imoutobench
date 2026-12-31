@@ -866,8 +866,8 @@ def _build_raw_section(
             "",
             "### 4.2 延迟与功耗温控",
             "",
-            "| 平台组 | 引擎 | 剧本 | 冷启动 TTI (ms) | 读档 (ms) | 夜间 UI (ms) | 平均功耗 (mW) | 净功耗 (mW) | 温升 (°C) | 峰值温度 (°C) | 后段 1% Low 比率 |",
-            "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| 平台组 | 引擎 | 剧本 | 引擎冷启动 (ms) | 冷启动 TTI (ms) | 读档 (ms) | 夜间 UI (ms) | 平均功耗 (mW) | 净功耗 (mW) | 温升 (°C) | 峰值温度 (°C) | 后段 1% Low 比率 |",
+            "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     for aggregate in rows:
@@ -879,6 +879,7 @@ def _build_raw_section(
                     aggregate["platform_group"],
                     aggregate["engine_id"],
                     aggregate["workload_id"],
+                    _raw_metric_cell(aggregate, "latency_ms.cold_start_engine_ready", 1),
                     _raw_metric_cell(aggregate, "latency_ms.cold_start_tti", 1),
                     _raw_metric_cell(aggregate, "latency_ms.save_load", 1),
                     _raw_metric_cell(aggregate, "latency_ms.night_ui_open", 1),
@@ -893,6 +894,17 @@ def _build_raw_section(
             )
             + " |"
         )
+    lines.extend(
+        [
+            "",
+            "> 冷启动双口径：`引擎冷启动`（`latency_ms.cold_start_engine_ready`）由语义参考帧锚点与固定片头时长交叉校验得出 "
+            "`max(t_anchor, t_title - T_intro)`（无显式锚点时回退为首个稳定非纯色引擎渲染帧，连续 3 帧并排除系统启动过渡页）；"
+            "Android 组 Load 评分采用该口径以消除片头内容差异，并防止片头播放期间后台继续加载占便宜。"
+            "`冷启动 TTI`（`latency_ms.cold_start_tti`）仍为到达标题参考帧的端到端耗时，仅作全链路观测。"
+            "LWSMF 复刻 Windows Steam 原版启动片头（KAGURA GAMES Logo + 18+ 免责声明 + いもっと 动画，固定时长约 9.7 s），"
+            "HBOX 与 Unity 未实现该套片头，因此两者端到端 TTI 显著偏短。",
+        ]
+    )
     return lines
 
 

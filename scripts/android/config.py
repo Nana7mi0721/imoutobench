@@ -66,6 +66,8 @@ class AndroidTarget:
     load_reference_overrides: Mapping[str, ReferenceFrameSettings] = field(
         default_factory=dict
     )
+    engine_ready_reference: ReferenceFrameSettings | None = None
+    intro_duration_ms: float = 0.0
     workload_overrides: Mapping[str, "AndroidWorkloadOverride"] = field(
         default_factory=dict
     )
@@ -295,6 +297,17 @@ def _load_reference_frame(
     )
 
 
+def _load_intro_duration_ms(raw: Any, context: str) -> float:
+    if raw is None:
+        return 0.0
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise AndroidConfigError(f"{context} must be a non-negative number")
+    value = float(raw)
+    if not math.isfinite(value) or value < 0.0:
+        raise AndroidConfigError(f"{context} must be a finite number >= 0")
+    return value
+
+
 def _load_d2_reference_overrides(
     raw: Any,
     context: str,
@@ -476,6 +489,14 @@ def _load_target(base_dir: Path, raw: Any, index: int) -> AndroidTarget:
             raw.get("load_reference_overrides"),
             f"{context}.load_reference_overrides",
             base_dir,
+        ),
+        engine_ready_reference=_load_reference_frame(
+            raw.get("engine_ready_reference"),
+            f"{context}.engine_ready_reference",
+            base_dir,
+        ),
+        intro_duration_ms=_load_intro_duration_ms(
+            raw.get("intro_duration_ms"), f"{context}.intro_duration_ms"
         ),
         workload_overrides=_load_workload_overrides(
             raw.get("workload_overrides"),

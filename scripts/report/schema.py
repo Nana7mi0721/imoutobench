@@ -43,6 +43,7 @@ SUMMARY_SECTION_RULES: dict[str, dict[str, NumberRule]] = {
     },
     "latency_ms": {
         "cold_start_tti": NumberRule(minimum=0.0),
+        "cold_start_engine_ready": NumberRule(minimum=0.0, required=False),
         "save_load": NumberRule(minimum=0.0),
         "night_ui_open": NumberRule(minimum=0.0),
     },

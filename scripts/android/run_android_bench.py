@@ -84,6 +84,8 @@ from scripts.android.sf_latency_parser import (  # noqa: E402
 from scripts.pc.detect_tti import (  # noqa: E402
     Roi,
     TtiDetectionError,
+    TtiDetectionResult,
+    detect_first_rendered_frame,
     detect_stable_reference,
 )
 from scripts.report.schema import (  # noqa: E402
@@ -240,6 +242,14 @@ class D2Capture:
     video_fps: float | None
     reference_image: str | None
     note: str | None
+    engine_ready_latency_ms: float | None = None
+    engine_ready_frame_index: int | None = None
+    engine_ready_timestamp_ms: float | None = None
+    engine_ready_reference: str | None = None
+    engine_ready_anchor_mse: float | None = None
+    engine_ready_anchor_ssim: float | None = None
+    intro_duration_ms: float | None = None
+    engine_ready_cross_check_source: str | None = None
 
     def diagnostics(self) -> dict[str, Any]:
         return {
@@ -254,6 +264,14 @@ class D2Capture:
             "video_fps": self.video_fps,
             "reference_image": self.reference_image,
             "note": self.note,
+            "engine_ready_latency_ms": self.engine_ready_latency_ms,
+            "engine_ready_detected_frame_index": self.engine_ready_frame_index,
+            "engine_ready_detected_timestamp_ms": self.engine_ready_timestamp_ms,
+            "engine_ready_reference": self.engine_ready_reference,
+            "engine_ready_anchor_mse": self.engine_ready_anchor_mse,
+            "engine_ready_anchor_ssim": self.engine_ready_anchor_ssim,
+            "intro_duration_ms": self.intro_duration_ms,
+            "engine_ready_cross_check_source": self.engine_ready_cross_check_source,
         }
 
 
@@ -1381,6 +1399,9 @@ def _analyze_d2_video(
     event_offset_ms: float,
     event_offset_source: str,
     event_offset_override_ms: float | None,
+    detect_engine_ready: bool = False,
+    engine_ready_reference: ReferenceFrameSettings | None = None,
+    intro_duration_ms: float = 0.0,
 ) -> D2Capture:
     offset_ms = (
         event_offset_override_ms
@@ -1431,6 +1452,73 @@ def _analyze_d2_video(
             detection.detected_frame_index,
             video_path.parent / "d2_detected_frame.png",
         )
+    engine_ready_latency_ms: float | None = None
+    engine_ready_frame_index: int | None = None
+    engine_ready_timestamp_ms: float | None = None
+    engine_ready_anchor_ref: str | None = None
+    engine_ready_anchor_mse: float | None = None
+    engine_ready_anchor_ssim: float | None = None
+    engine_ready_cross_check_source: str | None = None
+    if detect_engine_ready:
+        try:
+            if engine_ready_reference is not None:
+                anchor = detect_stable_reference(
+                    video_path,
+                    engine_ready_reference.reference_image,
+                    roi=_to_pc_roi(engine_ready_reference.roi),
+                    mse_threshold=engine_ready_reference.mse_threshold,
+                    ssim_threshold=engine_ready_reference.ssim_threshold,
+                    consecutive_frames=d2.consecutive_frames,
+                    event_start_ms=offset_ms,
+                    skip_mismatched_dimensions=True,
+                    prefer_container_timestamps=True,
+                )
+                anchor_mse = anchor.mse
+                anchor_ssim = anchor.ssim
+                anchor_ref = str(engine_ready_reference.reference_image)
+            else:
+                rendered = detect_first_rendered_frame(
+                    video_path,
+                    consecutive_frames=d2.consecutive_frames,
+                    event_start_ms=offset_ms,
+                    prefer_container_timestamps=True,
+                )
+                anchor_mse = None
+                anchor_ssim = None
+                anchor_ref = None
+                anchor = TtiDetectionResult(
+                    latency_ms=rendered.latency_ms,
+                    detected_frame_index=rendered.detected_frame_index,
+                    detected_timestamp_ms=rendered.detected_timestamp_ms,
+                    event_start_ms=rendered.event_start_ms,
+                    mse=0.0,
+                    ssim=1.0,
+                    frames_examined=rendered.frames_examined,
+                    fps=rendered.fps,
+                    consecutive_frames=rendered.consecutive_frames,
+                    roi=rendered.roi,
+                )
+        except TtiDetectionError as exc:
+            raise CollectionError(
+                f"D2 engine-ready anchor analysis failed: {exc}"
+            ) from exc
+        title_minus_intro = max(0.0, detection.latency_ms - intro_duration_ms)
+        if title_minus_intro > anchor.latency_ms:
+            engine_ready_latency_ms = title_minus_intro
+            engine_ready_cross_check_source = "title_minus_intro"
+        else:
+            engine_ready_latency_ms = anchor.latency_ms
+            engine_ready_cross_check_source = "anchor"
+        engine_ready_frame_index = anchor.detected_frame_index
+        engine_ready_timestamp_ms = anchor.detected_timestamp_ms
+        engine_ready_anchor_ref = anchor_ref
+        engine_ready_anchor_mse = anchor_mse
+        engine_ready_anchor_ssim = anchor_ssim
+        _save_detected_frame_png(
+            video_path,
+            anchor.detected_frame_index,
+            video_path.parent / "d2_engine_ready_frame.png",
+        )
     return D2Capture(
         video_path=video_path,
         event_offset_ms=offset_ms,
@@ -1444,6 +1532,14 @@ def _analyze_d2_video(
         video_fps=detection.fps,
         reference_image=str(d2.reference_image),
         note=None,
+        engine_ready_latency_ms=engine_ready_latency_ms,
+        engine_ready_frame_index=engine_ready_frame_index,
+        engine_ready_timestamp_ms=engine_ready_timestamp_ms,
+        engine_ready_reference=engine_ready_anchor_ref,
+        engine_ready_anchor_mse=engine_ready_anchor_mse,
+        engine_ready_anchor_ssim=engine_ready_anchor_ssim,
+        intro_duration_ms=intro_duration_ms if detect_engine_ready else None,
+        engine_ready_cross_check_source=engine_ready_cross_check_source,
     )
 
 
@@ -2098,6 +2194,7 @@ def _run_single_round(
 
     latency = {
         "cold_start_tti": None,
+        "cold_start_engine_ready": None,
         "save_load": None,
         "night_ui_open": None,
     }
@@ -2158,12 +2255,19 @@ def _run_single_round(
                             f"{recorder.ready_source}_to_am_start"
                         ),
                         event_offset_override_ms=d2_event_offset_override_ms,
+                        detect_engine_ready=True,
+                        engine_ready_reference=target.engine_ready_reference,
+                        intro_duration_ms=target.intro_duration_ms,
                     )
                 except Exception:
                     recorder.abort()
                     raise
                 if d2_capture.latency_ms is not None:
                     latency["cold_start_tti"] = d2_capture.latency_ms
+                if d2_capture.engine_ready_latency_ms is not None:
+                    latency["cold_start_engine_ready"] = (
+                        d2_capture.engine_ready_latency_ms
+                    )
             else:
                 launch_result = launch_app(client, target)
             time.sleep(config.sampling.trim_seconds)

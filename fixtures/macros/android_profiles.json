@@ -386,8 +386,8 @@
           {
             "action": "tap",
             "at": [
-              0.426136,
-              0.642361
+              0.434034,
+              0.59375
             ],
             "d2_event": "save_load",
             "label": "confirm load"
@@ -452,8 +452,8 @@
           {
             "action": "tap",
             "at": [
-              0.426136,
-              0.642361
+              0.434034,
+              0.59375
             ],
             "d2_event": "save_load",
             "label": "confirm load"

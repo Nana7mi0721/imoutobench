@@ -152,7 +152,7 @@ def test_lwsmf_s3b_prepare_loads_late_night_slot_directly() -> None:
     )
     assert any(
         step["action"] == "tap"
-        and step.get("at") == pytest.approx([0.426136, 0.642361])
+        and step.get("at") == pytest.approx([0.434034, 0.59375])
         for step in steps
     )
     assert all(step["action"] != "wait_for_user" for step in steps)

@@ -5,6 +5,7 @@
 - **制定日期**：2026-12-19
 - **适用范围**：重构版 `Imouto-Life-Monochrome`（Rust + Godot 4.7.2 GDExtension）与原版 PC（WOLF RPG Editor）及安卓官方移植版（HBOX RPG Maker MV）的跨引擎量化跑分对比
 - **核心原则**：同平台分组、黑盒零侵入采集、场景严格可复现、原始数据全量披露
+- **S1 冷启动双口径修订（2026-12-28，计分版本仍为 `1.0`）**：Android 组 Load 分改用 `latency_ms.cold_start_engine_ready`（语义参考帧锚点 + 固定片头时长交叉校验），消除原版复刻片头与无片头移植版之间的内容差异；`cold_start_tti` 保留为含片头端到端观测指标。S4 续航温控不再纳入计分，仅作观测披露。
 
 ## 1. 测试目标与对比矩阵
 
@@ -120,9 +121,15 @@ ImoutoBench/
 
 由于不同引擎的“进程就绪”与“首帧可交互画面”存在明显时间差（例如 WebView 容器已启动但 JS/资源仍在白屏加载），严禁仅凭进程启动时间戳判停，统一采用**视觉首帧判定**：
 
-- **冷启动 TTI（Time to Interactive）**：
-  - **起点**：PC 为 `CreateProcess` 调用时间戳；Android 为 `adb shell am start -W` 发起时间戳（同步记录系统回报的 `TotalTime` 作为辅助参考）。
-  - **终点**：通过 60fps/120fps 录屏（PC 用独立低开销采集或外部高帧率拍摄，Android 用 `scrcpy` / `screenrecord`）逐帧比对预设的**标题画面稳定参考帧（ROI 区域均方误差低于阈值且连续 3 帧不变）**，计算首帧出现时间。
+- **冷启动双口径**：
+  - **`cold_start_tti`（含片头端到端到达标题，观测披露项）**：
+    - **起点**：PC 为 `CreateProcess` 调用时间戳；Android 为 `adb shell am start -W` 发起时间戳（同步记录系统回报的 `TotalTime` 作为辅助参考）。
+    - **终点**：通过 60fps/120fps 录屏（PC 用独立低开销采集或外部高帧率拍摄，Android 用 `scrcpy` / `screenrecord`）逐帧比对预设的**标题画面稳定参考帧（ROI 区域均方误差低于阈值且连续 3 帧不变）**，计算首帧出现时间。
+  - **`cold_start_engine_ready`（等效引擎冷启动耗时，Android 组 Load 评分项）**：采用**语义参考帧锚点 + 固定片头时长交叉校验**，严格黑箱：
+    - 各引擎配置业务首帧锚点 `engine_ready_reference`（如 LWSMF 的 KAGURA GAMES Logo 稳定帧；HBOX / Unity 无内容片头时直接复用标题稳定参考帧）与固定片头时长 `intro_duration_ms`（LWSMF 实测 `9715 ms`，HBOX / Unity 为 `0`）。
+    - 锚点耗时 $t_{\text{anchor}}$ 与端到端标题耗时 $t_{\text{title}}$ 由同一次 `d2_cold_start.mp4` 视觉匹配得出，最终取：
+      $$t_{\text{engine\_cold}}=\max\big(t_{\text{anchor}},\;t_{\text{title}}-T_{\text{intro}}\big)$$
+    - 交叉校验可捕获片头播放期间的后台加载/卡顿，避免“先画 Logo 后台继续加载”占便宜；同时消除 LWSMF 复刻 Windows Steam 原版片头（约 9.7 s）与 HBOX / Unity 无此片头之间的内容差异。`run_meta.json.collection.d2` 必须披露锚点帧号、时间戳、参考图、`intro_duration_ms` 与命中分支（`anchor` / `title_minus_intro`）。
 - **读档耗时（Save Load Latency）**：
   - **起点**：在窗口前置与光标定位/悬停稳定等待全部完成之后、紧邻投递“确认读取 Slot 1（Day 1 正常卧室）”按键按下或鼠标按下事件前一刻记录的主机单调时钟时间戳；不得使用整个准备脚本的启动时间或光标预移动/悬停等待前的时间戳。
   - **终点**：Day 1 卧室场景稳定参考帧首次出现的时间戳。
@@ -305,6 +312,7 @@ Android `collection` 段必须保留采集环境与实际通道证据，至少�
   },
   "latency_ms": {
     "cold_start_tti": null,
+    "cold_start_engine_ready": null,
     "save_load": null,
     "night_ui_open": null
   },
@@ -372,7 +380,7 @@ Android `collection` 段必须保留采集环境与实际通道证据，至少�
    $$S_{\text{raw}}=100\left(\frac{\max(B,0)+\delta}{\max(C,0)+\delta}\right)^\gamma$$
 
 4. **`deficit_from_one`（满值 1.0 缺口比，`direction: "higher"`）**
-   专用于越高越优的比率指标（默认用于 `power_thermal.late_1pct_fps_ratio`，满值为 $1.0$）。先将输入截断到 $[0,1]$ 区间，再按缺口 $D=1-R$ 计分：
+   专用于越高越优、满值为 $1.0$ 的比率指标（当前默认配置无指标使用该模式）。先将输入截断到 $[0,1]$ 区间，再按缺口 $D=1-R$ 计分：
 
    $$R'_B=\operatorname{clamp}(B,0,1),\quad R'_C=\operatorname{clamp}(C,0,1)$$
    $$S_{\text{raw}}=100\left(\frac{1-R'_B+\delta}{1-R'_C+\delta}\right)^\gamma$$
@@ -385,14 +393,15 @@ $$S=\operatorname{clamp}(S_{\text{raw}},S_{\min},S_{\max}),\quad [S_{\min},S_{\m
 
 其中 $25\times400=100^2$，保证未触界与触界后的乘除互易对称性；报告必须分别披露“触上限”与“触下限”单项。
 
-### 7.2 默认计分指标与参数（PC 16 项 / Android 18 项）
+### 7.2 默认计分指标与参数（PC 16 项 / Android 15 项）
 
 - **PC 组**：共 **16 项**计分指标（`load` 3 + `smoothness` 8 + `efficiency` 5）。
-- **Android 组**：共 **18 项**计分指标（`load` 3 + `smoothness` 8 + `efficiency` 4 + `power_thermal` 3）。
+- **Android 组**：共 **15 项**计分指标（`load` 3 + `smoothness` 8 + `efficiency` 4）。S4 续航/温控采集仅作观测披露，不纳入计分。
 
 | 平台 | 子项 | 指标 ID（场景） | 模式 | `delta` | `gamma` | 方向 |
 | --- | --- | --- | --- | ---: | ---: | --- |
-| PC / Android | load | `s1_cold_start_tti`（S1） | `damped_lower` | 50.0 | 0.8 | lower |
+| PC | load | `s1_cold_start_tti`（S1，`latency_ms.cold_start_tti`） | `damped_lower` | 50.0 | 0.8 | lower |
+| Android | load | `s1_cold_start_tti`（S1，`latency_ms.cold_start_engine_ready`） | `damped_lower` | 50.0 | 0.8 | lower |
 | PC / Android | load | `s2_save_load`（S2） | `damped_lower` | 50.0 | 0.8 | lower |
 | PC / Android | load | `s3b_night_ui_open`（S3b） | `damped_lower` | 30.0 | 0.8 | lower |
 | PC / Android | smoothness | `s3a_low_1pct_fps`（S3a） | `ratio_deficit` | 0.02 | 0.55 | lower |
@@ -409,9 +418,6 @@ $$S=\operatorname{clamp}(S_{\text{raw}},S_{\min},S_{\max}),\quad [S_{\min},S_{\m
 | PC | efficiency | `s3a_cpu_avg_pct`（S3a）、`s3b_cpu_avg_pct`（S3b） | `damped_lower` | 0.5 | 0.7 | lower |
 | Android | efficiency | `s2_ram_median_mb`（S2）、`s3b_ram_peak_mb`（S3b，TOTAL PSS） | `damped_lower` | 16.0 | 0.7 | lower |
 | Android | efficiency | `s3a_cpu_avg_pct`（S3a）、`s3b_cpu_avg_pct`（S3b） | `damped_lower` | 1.0 | 0.7 | lower |
-| Android | power_thermal | `s4_net_power_mw`（S4） | `damped_lower` | 100.0 | 0.85 | lower |
-| Android | power_thermal | `s4_temp_delta_c`（S4） | `damped_lower` | 1.0 | 0.8 | lower |
-| Android | power_thermal | `s4_late_1pct_fps_ratio`（S4） | `deficit_from_one` | 0.03 | 0.6 | higher |
 
 `ratio_deficit` 与 `excess_over_floor` 的 `pace_metric` 均为 `frame_pacing.avg_fps`、`target_fps` 配置值为 `60.0`（算分代入批次有效目标帧率）。内存指标路径保持 `resources.ram_or_pss_median_mb` 与 `resources.ram_or_pss_peak_mb`；在 PC 上它们承载 `Shared == 0` 真专用工作集口径（见 7.4 混批门禁），在 Android 上承载 TOTAL PSS。具体数值以配置文件和聚合产物中的配置 SHA-256 为准。
 
@@ -423,12 +429,11 @@ $$\text{ImoutoBench Score} = \exp\left(\frac{\sum_k w_k \ln(\text{SubScore}_k)}{
 
 | 子项类别 | 包含指标范围 | PC 组权重 | Android 组权重 |
 | --- | --- | ---: | ---: |
-| **加载响应分（Load）** | `s1_cold_start_tti`、`s2_save_load`、`s3b_night_ui_open` | 30%（0.30） | 25%（0.25） |
-| **帧稳流畅分（Smoothness）** | S3a/S3b 1% Low、S2/S3a/S3b P99、S3a/S3b 1.5×预算 Jank、S3b Max 帧耗时（共 8 项） | 40%（0.40） | 30%（0.30） |
-| **资源效率分（Efficiency）** | PC：S2/S3b RAM、S3b VRAM、S3a/S3b CPU（5 项）；Android：S2/S3b PSS、S3a/S3b CPU（4 项） | 30%（0.30） | 20%（0.20） |
-| **续航温控分（Power & Thermal）** | S4 净平均功耗、S4 电池温升、S4 后段 1% Low 比率（3 项） | — | 25%（0.25） |
+| **加载响应分（Load）** | `s1_cold_start_tti`（PC 用 `cold_start_tti`、Android 用 `cold_start_engine_ready`）、`s2_save_load`、`s3b_night_ui_open` | 30%（0.30） | 1/3（0.333333） |
+| **帧稳流畅分（Smoothness）** | S3a/S3b 1% Low、S2/S3a/S3b P99、S3a/S3b 1.5×预算 Jank、S3b Max 帧耗时（共 8 项） | 40%（0.40） | 40%（0.40） |
+| **资源效率分（Efficiency）** | PC：S2/S3b RAM、S3b VRAM、S3a/S3b CPU（5 项）；Android：S2/S3b PSS、S3a/S3b CPU（4 项） | 30%（0.30） | 4/15（0.266667） |
 
-> 说明：静态体积（D1）、内部微基准（D6）与运行时内存净增量（`S2 RAM/PSS 中位数 - S1 RAM/PSS 中位数`、`S3b RAM/PSS 峰值 - S1 RAM/PSS 中位数`）仅作独立对比或观测披露，不混入性能总分。
+> 说明：静态体积（D1）、内部微基准（D6）、S4 续航温控指标与运行时内存净增量（`S2 RAM/PSS 中位数 - S1 RAM/PSS 中位数`、`S3b RAM/PSS 峰值 - S1 RAM/PSS 中位数`）仅作独立对比或观测披露，不混入性能总分。
 
 ### 7.4 抖动门控、绝对死区与内存口径混批门禁
 
@@ -443,15 +448,13 @@ $$\text{ImoutoBench Score} = \exp\left(\frac{\sum_k w_k \ln(\text{SubScore}_k)}{
 | `frame_pacing.max_frame_ms` | 4.0 |
 | `frame_pacing.jank_gt_1_5x_budget_pct` | 0.5 |
 | `latency_ms.cold_start_tti` | 15.0 |
+| `latency_ms.cold_start_engine_ready` | 15.0 |
 | `latency_ms.save_load` | 10.0 |
 | `latency_ms.night_ui_open` | 8.0 |
 | `resources.ram_or_pss_median_mb` | 8.0 |
 | `resources.ram_or_pss_peak_mb` | 10.0 |
 | `resources.vram_median_mb` | 24.0 |
 | `resources.cpu_avg_pct` | 0.15 |
-| `power_thermal.net_power_mw` | 40.0 |
-| `power_thermal.temp_delta_c` | 0.5 |
-| `power_thermal.late_1pct_fps_ratio` | 0.03 |
 
 - **观测指标披露**：不在计分集合内的指标超过相对阈值时记入 `observational_jitter_metrics`，在报告“抖动告警”章节折叠附注展示，不触发强制加测。
 - **PC 内存口径混批 fail-closed 门禁**：PC 内存口径由 `run_meta.json.collection.ram_metric_source` 标识。`aggregate.py` 在聚合 PC 组轮次前检查该字段：同一聚合集合内（含基线与候选两端之间）所有 PC 记录的 `ram_metric_source` 必须统一；若同时出现 `win32_working_set_shared0_pages` 与其他口径（如 `psutil_privateusage_legacy`）或缺失该字段的记录，必须抛出 `ScoringError` 拒绝混算（CLI 退出码非 0 且不写出聚合 JSON）。整组统一为 `win32_working_set_shared0_pages`（如测试合成样本明确统一声明该口径）或统一为单一旧口径标记时方可聚合，但旧口径批次不得与新口径批次混在同一计分聚合集合内。

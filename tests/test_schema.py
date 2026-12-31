@@ -188,3 +188,17 @@ def test_run_dir_rejects_mismatched_run_ids(tmp_path: Path) -> None:
 
     with pytest.raises(SchemaValidationError, match="must match"):
         validate_run_dir(run_dir)
+
+
+def test_summary_accepts_optional_cold_start_engine_ready(tmp_path: Path) -> None:
+    _, summary, _ = _sample_pair(tmp_path / "raw")
+    assert "cold_start_engine_ready" not in summary["latency_ms"]
+    assert collect_summary_metrics_errors(summary) == []
+
+    summary["latency_ms"]["cold_start_engine_ready"] = 3216.2
+    assert collect_summary_metrics_errors(summary) == []
+
+    summary["latency_ms"]["cold_start_engine_ready"] = -1.0
+    assert "latency_ms.cold_start_engine_ready" in "\n".join(
+        collect_summary_metrics_errors(summary)
+    )

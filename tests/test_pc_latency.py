@@ -15,7 +15,13 @@ from fixtures.macros.pc_macro_common import (
     execute_steps as execute_pc_steps,
     load_profiles,
 )
-from scripts.pc.detect_tti import Roi, _frame_timestamp_ms
+from scripts.pc.detect_tti import (
+    Roi,
+    StableFrameNotFoundError,
+    TtiDetectionError,
+    _frame_timestamp_ms,
+    detect_first_rendered_frame,
+)
 from scripts.pc.latency_capture import (
     D2Detection,
     D2ReferenceSettings,
@@ -922,3 +928,53 @@ def test_capture_d2_latency_timeout_saves_last_observed_frame(
     assert str(failure_png) in str(exc_info.value)
     loaded = cv2.imread(str(failure_png))
     assert loaded is not None and loaded.shape[:2] == (8, 8)
+
+
+def _write_synthetic_cold_start_video(video_path: Path, *, all_black: bool = False) -> int:
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = cv2.VideoWriter(str(video_path), fourcc, 10.0, (320, 144))
+    assert writer.isOpened()
+    engine_start = 15
+    try:
+        for index in range(25):
+            if all_black:
+                frame = np.zeros((144, 320, 3), dtype=np.uint8)
+            elif index < 10:
+                rng = np.random.default_rng(index)
+                frame = rng.integers(80, 180, size=(144, 320, 3), dtype=np.uint8)
+            elif index < engine_start:
+                frame = np.zeros((144, 320, 3), dtype=np.uint8)
+            else:
+                frame = np.zeros((144, 320, 3), dtype=np.uint8)
+                frame[20:124, 40:280] = 235
+            writer.write(frame)
+    finally:
+        writer.release()
+    return engine_start
+
+
+def test_detect_first_rendered_frame_skips_launcher_and_transition(tmp_path: Path) -> None:
+    video = tmp_path / "cold_start.mp4"
+    engine_start = _write_synthetic_cold_start_video(video)
+    result = detect_first_rendered_frame(video, consecutive_frames=3)
+    assert result.detected_frame_index == engine_start
+    assert result.latency_ms == pytest.approx(1500.0)
+    assert result.std_luma >= 8.0
+    assert result.nonblack_fraction >= 0.02
+
+    shifted = detect_first_rendered_frame(video, consecutive_frames=3, event_start_ms=200.0)
+    assert shifted.latency_ms == pytest.approx(1300.0)
+
+
+def test_detect_first_rendered_frame_invalid_inputs_and_no_content(tmp_path: Path) -> None:
+    video = tmp_path / "cold_start.mp4"
+    _write_synthetic_cold_start_video(video)
+    with pytest.raises(TtiDetectionError, match="consecutive_frames"):
+        detect_first_rendered_frame(video, consecutive_frames=0)
+    with pytest.raises(TtiDetectionError, match="event_start_ms"):
+        detect_first_rendered_frame(video, event_start_ms=-1.0)
+
+    black = tmp_path / "black.mp4"
+    _write_synthetic_cold_start_video(black, all_black=True)
+    with pytest.raises(StableFrameNotFoundError, match="non-black engine frame"):
+        detect_first_rendered_frame(black)

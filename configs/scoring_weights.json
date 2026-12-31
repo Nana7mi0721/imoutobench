@@ -7,20 +7,18 @@
   "jitter_threshold": 0.15,
   "jitter_abs_deadbands": {
     "frame_pacing.avg_fps": 0.5,
-    "frame_pacing.low_1pct_fps": 0.8,
-    "frame_pacing.p99_frame_ms": 0.3,
-    "frame_pacing.max_frame_ms": 4.0,
     "frame_pacing.jank_gt_1_5x_budget_pct": 0.5,
+    "frame_pacing.low_1pct_fps": 0.8,
+    "frame_pacing.max_frame_ms": 4.0,
+    "frame_pacing.p99_frame_ms": 0.3,
+    "latency_ms.cold_start_engine_ready": 15.0,
     "latency_ms.cold_start_tti": 15.0,
-    "latency_ms.save_load": 10.0,
     "latency_ms.night_ui_open": 8.0,
+    "latency_ms.save_load": 10.0,
+    "resources.cpu_avg_pct": 0.15,
     "resources.ram_or_pss_median_mb": 8.0,
     "resources.ram_or_pss_peak_mb": 10.0,
-    "resources.vram_median_mb": 24.0,
-    "resources.cpu_avg_pct": 0.15,
-    "power_thermal.net_power_mw": 40.0,
-    "power_thermal.temp_delta_c": 0.5,
-    "power_thermal.late_1pct_fps_ratio": 0.03
+    "resources.vram_median_mb": 24.0
   },
   "baseline_engines": {
     "pc": "wolf_original",
@@ -213,10 +211,9 @@
     },
     "android": {
       "weights": {
-        "load": 0.25,
-        "smoothness": 0.3,
-        "efficiency": 0.2,
-        "power_thermal": 0.25
+        "load": 0.3333333333333333,
+        "smoothness": 0.4,
+        "efficiency": 0.26666666666666666
       },
       "subscores": {
         "load": {
@@ -226,7 +223,7 @@
             {
               "id": "s1_cold_start_tti",
               "workload_id": "S1",
-              "metric": "latency_ms.cold_start_tti",
+              "metric": "latency_ms.cold_start_engine_ready",
               "direction": "lower",
               "mode": "damped_lower",
               "delta": 50.0,
@@ -381,39 +378,6 @@
               "mode": "damped_lower",
               "delta": 1.0,
               "gamma": 0.7
-            }
-          ]
-        },
-        "power_thermal": {
-          "label_zh": "续航温控分",
-          "label_en": "Power & Thermal",
-          "metrics": [
-            {
-              "id": "s4_net_power_mw",
-              "workload_id": "S4",
-              "metric": "power_thermal.net_power_mw",
-              "direction": "lower",
-              "mode": "damped_lower",
-              "delta": 100.0,
-              "gamma": 0.85
-            },
-            {
-              "id": "s4_temp_delta_c",
-              "workload_id": "S4",
-              "metric": "power_thermal.temp_delta_c",
-              "direction": "lower",
-              "mode": "damped_lower",
-              "delta": 1.0,
-              "gamma": 0.8
-            },
-            {
-              "id": "s4_late_1pct_fps_ratio",
-              "workload_id": "S4",
-              "metric": "power_thermal.late_1pct_fps_ratio",
-              "direction": "higher",
-              "mode": "deficit_from_one",
-              "delta": 0.03,
-              "gamma": 0.6
             }
           ]
         }

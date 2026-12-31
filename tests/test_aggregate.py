@@ -233,11 +233,9 @@ def test_v1_0_scoring_config_deadbands_and_pc_cpu_delta() -> None:
     assert deadbands["frame_pacing.max_frame_ms"] == pytest.approx(4.0)
     assert deadbands["frame_pacing.jank_gt_1_5x_budget_pct"] == pytest.approx(0.5)
     assert deadbands["resources.vram_median_mb"] == pytest.approx(24.0)
-    assert deadbands["power_thermal.late_1pct_fps_ratio"] == pytest.approx(0.03)
     assert deadbands["latency_ms.cold_start_tti"] == pytest.approx(15.0)
     assert deadbands["resources.ram_or_pss_median_mb"] == pytest.approx(8.0)
     assert deadbands["resources.cpu_avg_pct"] == pytest.approx(0.15)
-    assert deadbands["power_thermal.net_power_mw"] == pytest.approx(40.0)
 
     pc_metrics = {
         metric["id"]: metric
@@ -563,7 +561,6 @@ def test_end_to_end_scores_are_computed_for_both_platforms(sample_runs) -> None:
         "load",
         "smoothness",
         "efficiency",
-        "power_thermal",
     }
 
 
@@ -1022,24 +1019,13 @@ def test_v1_0_scoring_version_and_metric_sets_complete() -> None:
         "s3a_cpu_avg_pct", "s3b_cpu_avg_pct",
     }
     assert config["groups"]["android"]["weights"] == {
-        "load": 0.25, "smoothness": 0.3,
-        "efficiency": 0.2, "power_thermal": 0.25,
+        "load": pytest.approx(1 / 3), "smoothness": 0.4,
+        "efficiency": pytest.approx(4 / 15),
     }
     assert {m["id"] for m in a_subs["load"]["metrics"]} == expected_load
     assert {m["id"] for m in a_subs["smoothness"]["metrics"]} == expected_smooth
     assert {m["id"] for m in a_subs["efficiency"]["metrics"]} == expected_a_eff
-    assert {m["id"] for m in a_subs["power_thermal"]["metrics"]} == {
-        "s4_net_power_mw", "s4_temp_delta_c", "s4_late_1pct_fps_ratio",
-    }
-    assert sum(len(s["metrics"]) for s in a_subs.values()) == 18
-
-    a_pt = {m["id"]: m for m in a_subs["power_thermal"]["metrics"]}
-    late = a_pt["s4_late_1pct_fps_ratio"]
-    assert late["metric"] == "power_thermal.late_1pct_fps_ratio"
-    assert late["mode"] == "deficit_from_one"
-    assert late["direction"] == "higher"
-    assert late["delta"] == pytest.approx(0.03)
-    assert late["gamma"] == pytest.approx(0.6)
+    assert sum(len(s["metrics"]) for s in a_subs.values()) == 15
 
     lw = load_scoring_config(lwsmf_path)
     assert lw["scoring_version"] == "1.0"
@@ -1169,3 +1155,13 @@ def test_ram_metric_source_uniform_and_cli_fail_closed(tmp_path: Path) -> None:
             rmeta_path.write_text(json.dumps(m, ensure_ascii=False, indent=2), encoding="utf-8")
     with pytest.raises(ScoringError, match="ram_metric_source"):
         aggregate_directory(raw_root2, DEFAULT_WEIGHTS_PATH)
+
+
+def test_s1_dual_caliber_scoring_metric() -> None:
+    config = load_scoring_config(DEFAULT_WEIGHTS_PATH)
+    android_s1 = config["groups"]["android"]["subscores"]["load"]["metrics"][0]
+    pc_s1 = config["groups"]["pc"]["subscores"]["load"]["metrics"][0]
+    assert android_s1["id"] == "s1_cold_start_tti"
+    assert android_s1["metric"] == "latency_ms.cold_start_engine_ready"
+    assert pc_s1["metric"] == "latency_ms.cold_start_tti"
+    assert config["jitter_abs_deadbands"]["latency_ms.cold_start_engine_ready"] == pytest.approx(15.0)

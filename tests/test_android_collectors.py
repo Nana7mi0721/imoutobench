@@ -310,6 +310,70 @@ def test_analyze_d2_video_writes_exact_detected_frame_png(tmp_path: Path) -> Non
     assert np.mean(np.abs(saved.astype(float) - frames[3].astype(float))) < 1.0
 
 
+def test_analyze_d2_video_uses_semantic_engine_ready_reference(tmp_path: Path) -> None:
+    import cv2
+    import numpy as np
+
+    from scripts.android.run_android_bench import _analyze_d2_video
+
+    video_path = tmp_path / "d2_engine_ready_test.avi"
+    writer = cv2.VideoWriter(
+        str(video_path),
+        cv2.VideoWriter_fourcc(*"MJPG"),
+        10.0,
+        (64, 64),
+    )
+    assert writer.isOpened()
+    yy, xx = np.mgrid[0:64, 0:64]
+    checker = (((xx // 8) + (yy // 8)) % 2).astype(np.float32)
+    texture = np.clip(40 + 160 * checker + 0.8 * xx + 0.4 * yy, 0, 255).astype(np.uint8)
+    anchor = np.stack([texture, texture, texture], axis=-1)
+    yy2, xx2 = np.mgrid[0:64, 0:64]
+    stripes = np.clip(60 + 120 * ((xx2 // 4) % 2) + 0.5 * yy2, 0, 255).astype(np.uint8)
+    title = np.stack([stripes, stripes, stripes], axis=-1)
+    frames = (
+        [np.full((64, 64, 3), 10, dtype=np.uint8) for _ in range(3)]
+        + [anchor.copy() for _ in range(4)]
+        + [np.full((64, 64, 3), 30, dtype=np.uint8) for _ in range(3)]
+        + [title.copy() for _ in range(4)]
+    )
+    for frame in frames:
+        writer.write(frame)
+    writer.release()
+
+    anchor_ref = tmp_path / "anchor.png"
+    title_ref = tmp_path / "title.png"
+    cv2.imwrite(str(anchor_ref), anchor)
+    cv2.imwrite(str(title_ref), title)
+    settings = D2Settings(
+        kind="cold_start_tti",
+        reference_image=title_ref,
+        record_seconds=5.0,
+        roi=None,
+        mse_threshold=100.0,
+        ssim_threshold=0.98,
+        consecutive_frames=3,
+    )
+    capture = _analyze_d2_video(
+        settings,
+        video_path,
+        event_offset_ms=0.0,
+        event_offset_source="test",
+        event_offset_override_ms=None,
+        detect_engine_ready=True,
+        engine_ready_reference=ReferenceFrameSettings(
+            reference_image=anchor_ref,
+            roi=RoiConfig(x=0, y=0, width=64, height=64),
+            mse_threshold=100.0,
+            ssim_threshold=0.98,
+        ),
+        intro_duration_ms=800.0,
+    )
+    assert capture.engine_ready_frame_index == 3
+    assert capture.engine_ready_reference == str(anchor_ref)
+    assert capture.engine_ready_cross_check_source == "anchor"
+
+
 def test_meminfo_parses_android15_private_dirty_and_graphics_columns() -> None:
     output = """
 ** MEMINFO in pid 32428 [com.inusuku.imoutolife] **

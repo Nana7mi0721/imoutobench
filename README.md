@@ -15,7 +15,7 @@
 - `run_meta.json` / `summary_metrics.json` 严格校验；
 - 按平台组、引擎和剧本聚合多轮中位数、最小值、最大值与极差；
 - `scoring_version = "1.0"` 四种归一化模式（`ratio_deficit`、`excess_over_floor`、
-  `damped_lower`、`deficit_from_one`）、PC 16 项 / Android 18 项计分指标、子项等权几何
+  `damped_lower`、`deficit_from_one`）、PC 16 项 / Android 15 项计分指标（S4 续航温控仅作观测披露；Android S1 用 `cold_start_engine_ready` 语义锚点+片头交叉校验，`cold_start_tti` 仅作端到端观测）、子项等权几何
   平均与加权几何平均综合分、`[25, 400]` 对称双边截断、PC `ram_metric_source` 混批
   fail-closed 门禁、按计分指标门控的绝对死区，以及不计分的运行时内存净增量披露；
 - Markdown 报告和 PC / Android 分组 PNG 图表。
