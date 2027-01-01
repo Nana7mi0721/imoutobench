@@ -108,6 +108,12 @@ def test_android_macro_profiles_cover_both_engines_and_loop_periods() -> None:
                     x, y = step["at"]
                     assert 0.0 <= x <= 1.0
                     assert 0.0 <= y <= 1.0
+                if step["action"] == "two_finger_tap":
+                    points = step["at"]
+                    assert len(points) == 2
+                    for x, y in points:
+                        assert 0.0 <= x <= 1.0
+                        assert 0.0 <= y <= 1.0
                 if step["action"] == "long_press":
                     assert step["duration_ms"] > 0
 
@@ -147,7 +153,7 @@ def test_lwsmf_s3b_prepare_loads_late_night_slot_directly() -> None:
     steps = section["steps"]
     assert any(
         step["action"] == "tap"
-        and step.get("at") == pytest.approx([0.378788, 0.8125])
+        and step.get("at") == pytest.approx([0.378788, 0.440972])
         for step in steps
     )
     assert any(
@@ -288,6 +294,75 @@ def test_android_double_tap_runs_both_taps_in_one_remote_shell() -> None:
     assert runner.commands == [
         ["input tap 1584 753; sleep 0.1; input tap 1584 753"]
     ]
+
+
+def test_android_two_finger_tap_uses_multi_touch_provider() -> None:
+    runner = _AndroidRunner()
+    display = LogicalDisplay(
+        width=3168,
+        height=1440,
+        orientation=1,
+        orientation_name="landscape",
+    )
+
+    class _Injector:
+        def __init__(self) -> None:
+            self.calls: list[
+                tuple[list[tuple[int, int]], tuple[int, int]]
+            ] = []
+
+        def tap_points(
+            self,
+            points: Sequence[tuple[int, int]],
+            screen_size: tuple[int, int],
+        ) -> None:
+            self.calls.append((list(points), screen_size))
+
+    injector = _Injector()
+    execute_steps(
+        [
+            {
+                "action": "two_finger_tap",
+                "at": [
+                    [0.315657, 0.486111],
+                    [0.631313, 0.486111],
+                ],
+            }
+        ],
+        runner=runner,
+        display=display,
+        multi_touch_provider=lambda: injector,
+    )
+    assert runner.commands == []
+    assert injector.calls == [([(1000, 700), (2000, 700)], (3168, 1440))]
+
+
+def test_android_two_finger_tap_validates_points_and_provider() -> None:
+    runner = _AndroidRunner()
+    display = LogicalDisplay(
+        width=3168,
+        height=1440,
+        orientation=1,
+        orientation_name="landscape",
+    )
+    with pytest.raises(AndroidMacroError, match="multi-touch injection"):
+        execute_steps(
+            [
+                {
+                    "action": "two_finger_tap",
+                    "at": [[0.3, 0.5], [0.7, 0.5]],
+                }
+            ],
+            runner=runner,
+            display=display,
+        )
+    with pytest.raises(AndroidMacroError, match="two \\[x, y\\] points"):
+        execute_steps(
+            [{"action": "two_finger_tap", "at": [[0.3, 0.5]]}],
+            runner=runner,
+            display=display,
+            multi_touch_provider=lambda: None,  # type: ignore[arg-type,return-value]
+        )
 
 
 def test_android_screenshot_png_validation_and_retry(
@@ -455,13 +530,38 @@ def test_android_d2_event_callback_records_first_action_monotonic_time(
     assert payload["monotonic_ns"] > 0
 
 
+def test_lwsmf_unity_s3b_loop_closes_status_panel_with_two_finger_tap() -> None:
+    profiles = load_macro_profiles()
+    section = profiles["lwsmf_unity"]["s3b_loop"]
+    assert "PENDING" not in section["note"]
+    steps = section["steps"]
+    assert [step["action"] for step in steps] == [
+        "tap",
+        "sleep",
+        "two_finger_tap",
+        "sleep",
+    ]
+    assert steps[0]["at"] == pytest.approx([0.862058, 0.909722])
+    assert steps[0]["d2_event"] == "night_ui_open"
+    points = steps[2]["at"]
+    assert len(points) == 2
+    assert points[0] == pytest.approx([0.315657, 0.486111])
+    assert points[1] == pytest.approx([0.631313, 0.486111])
+    sleep_total = sum(
+        float(step["seconds"])
+        for step in steps
+        if step["action"] == "sleep"
+    )
+    assert sleep_total <= section["period_seconds"]
+
+
 def test_android_s3_loops_have_equivalent_action_counts_and_notes() -> None:
     profiles = load_macro_profiles()
     for loop_name in ("s3a_loop", "s3b_loop"):
         expected_signatures = {
             "hbox_mv": ["tap", "long_press"],
             "imouto_life_monochrome": ["tap", "key"],
-            "lwsmf": ["tap", "tap", "tap"],
+            "lwsmf": ["tap", "double_tap", "tap"],
         }
         for engine, expected_signature in expected_signatures.items():
             section = profiles[engine][loop_name]
@@ -474,11 +574,13 @@ def test_android_s3_loops_have_equivalent_action_counts_and_notes() -> None:
                     "tap_if_reference_matches",
                     "long_press",
                     "key",
+                    "double_tap",
                 }
             ]
             assert section["note"].strip()
             assert all(
-                "data overlay" in step.get("label", "").casefold()
+                "overlay" in step.get("label", "").casefold()
+                or "panel" in step.get("label", "").casefold()
                 for step in section["steps"]
                 if step["action"]
                 in {
@@ -486,6 +588,7 @@ def test_android_s3_loops_have_equivalent_action_counts_and_notes() -> None:
                     "tap_if_reference_matches",
                     "long_press",
                     "key",
+                    "double_tap",
                 }
             )
             assert actions == expected_signature

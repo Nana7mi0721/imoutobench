@@ -1113,6 +1113,13 @@ def test_s3b_direct_load_mode_validation(tmp_path: Path) -> None:
     _ensure_script_for_workload(
         direct, None, None, None, interactive_pause=False
     )
+    _ensure_script_for_workload(
+        replace(direct, save_entry="slot2_evening_bedroom"),
+        None,
+        None,
+        None,
+        interactive_pause=False,
+    )
     with pytest.raises(PreflightError, match="prepare_script"):
         _ensure_script_for_workload(
             replace(direct, prepare_script=None),
@@ -1289,6 +1296,26 @@ def test_script_environment_exposes_load_target_and_direct_s3b_flag(
         reference.reference_image
     )
     assert environment["IMB_S3B_DIRECT_LOAD"] == "1"
+    assert environment["IMB_SCRCPY_PATH"] == ""
+
+    environment_with_scrcpy = android_runner._script_environment(
+        _Client(),  # type: ignore[arg-type]
+        target,
+        direct,
+        tmp_path,
+        tmp_path / "event.json",
+        scrcpy_path="C:/tools/scrcpy.exe",
+    )
+    assert environment_with_scrcpy["IMB_SCRCPY_PATH"] == "C:/tools/scrcpy.exe"
+
+    evening_environment = android_runner._script_environment(
+        _Client(),  # type: ignore[arg-type]
+        target,
+        replace(direct, save_entry="slot2_evening_bedroom"),
+        tmp_path,
+        tmp_path / "event.json",
+    )
+    assert evening_environment["IMB_S3B_DIRECT_LOAD"] == "1"
 
     advance_environment = android_runner._script_environment(
         _Client(),  # type: ignore[arg-type]

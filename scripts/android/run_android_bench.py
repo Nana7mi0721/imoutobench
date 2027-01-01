@@ -105,7 +105,10 @@ KB_DIVISOR = 1024.0
 REMOTE_CAPTURE_DIR = DEFAULT_REMOTE_CAPTURE_DIR
 SCRIPT_ENV_SERIAL = "IMB_ANDROID_SERIAL"
 S3B_ADVANCE_SAVE_ENTRY = "day1_slot1_advance_to_midnight"
-S3B_DIRECT_LOAD_SAVE_ENTRY = "day1_slot2"
+S3B_DIRECT_LOAD_SAVE_ENTRY = "slot2_evening_bedroom"
+S3B_DIRECT_LOAD_SAVE_ENTRIES = frozenset(
+    {S3B_DIRECT_LOAD_SAVE_ENTRY, "day1_slot2"}
+)
 
 
 class AndroidBenchError(RuntimeError):
@@ -979,6 +982,8 @@ def _script_environment(
     workload: AndroidWorkload,
     run_dir: Path,
     d2_event_file: Path,
+    *,
+    scrcpy_path: str = "",
 ) -> dict[str, str]:
     environment = dict(os.environ)
     reference_checks: dict[str, dict[str, Any]] = {}
@@ -1010,6 +1015,7 @@ def _script_environment(
         {
             "IMB_ADB_PATH": client.adb_path,
             SCRIPT_ENV_SERIAL: client.serial or "",
+            "IMB_SCRCPY_PATH": scrcpy_path,
             "IMB_RUN_DIR": str(run_dir),
             "IMB_D2_EVENT_FILE": str(d2_event_file),
             "IMB_PREPARE_REFERENCE_CHECKS": json.dumps(
@@ -1026,7 +1032,7 @@ def _script_environment(
             "IMB_S3B_DIRECT_LOAD": (
                 "1"
                 if workload.workload_id == "S3b"
-                and workload.save_entry == S3B_DIRECT_LOAD_SAVE_ENTRY
+                and workload.save_entry in S3B_DIRECT_LOAD_SAVE_ENTRIES
                 else "0"
             ),
         }
@@ -1040,6 +1046,8 @@ def start_hook_script(
     workload: AndroidWorkload,
     script_path: Path,
     log_path: Path,
+    *,
+    scrcpy_path: str = "",
 ) -> tuple[subprocess.Popen[str], Any]:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     d2_event_file = log_path.with_suffix(".d2_event.json")
@@ -1053,6 +1061,7 @@ def start_hook_script(
                 workload,
                 log_path.parent,
                 d2_event_file,
+                scrcpy_path=scrcpy_path,
             ),
             stdout=log_handle,
             stderr=subprocess.STDOUT,
@@ -1073,9 +1082,15 @@ def run_hook_script(
     log_path: Path,
     *,
     timeout_seconds: float = 300.0,
+    scrcpy_path: str = "",
 ) -> None:
     process, log_handle = start_hook_script(
-        client, target, workload, script_path, log_path
+        client,
+        target,
+        workload,
+        script_path,
+        log_path,
+        scrcpy_path=scrcpy_path,
     )
     try:
         return_code = process.wait(timeout=timeout_seconds)
@@ -1983,6 +1998,7 @@ def _run_formal_capture(
                     workload,
                     workload_script,
                     run_dir / "workload_script.log",
+                    scrcpy_path=config.scrcpy_path,
                 )
                 while True:
                     remaining = effective_end - time.monotonic()
@@ -2104,7 +2120,7 @@ def _ensure_script_for_workload(
                     "the night UI interaction loop"
                 )
             return
-        if workload.save_entry == S3B_DIRECT_LOAD_SAVE_ENTRY:
+        if workload.save_entry in S3B_DIRECT_LOAD_SAVE_ENTRIES:
             if prepare is None:
                 raise PreflightError(
                     "direct-load S3b requires prepare_script/--prepare-script "
@@ -2124,7 +2140,8 @@ def _ensure_script_for_workload(
             return
         raise PreflightError(
             "S3b save_entry must be "
-            f"{S3B_ADVANCE_SAVE_ENTRY!r} or {S3B_DIRECT_LOAD_SAVE_ENTRY!r}, "
+            f"{S3B_ADVANCE_SAVE_ENTRY!r} or one of "
+            f"{sorted(S3B_DIRECT_LOAD_SAVE_ENTRIES)!r}, "
             f"got {workload.save_entry!r}"
         )
     if prepare is None:
@@ -2296,6 +2313,7 @@ def _run_single_round(
                             workload,
                             prepare_script,
                             prepare_log_path,
+                            scrcpy_path=config.scrcpy_path,
                         )
                         save_load_event_ns = _read_d2_event_timestamp_ns(
                             prepare_log_path,
@@ -2328,6 +2346,7 @@ def _run_single_round(
                         workload,
                         prepare_script,
                         run_dir / "prepare_script.log",
+                        scrcpy_path=config.scrcpy_path,
                     )
                 time.sleep(config.sampling.trim_seconds)
             elif workload.workload_id == "S3b":
@@ -2339,6 +2358,7 @@ def _run_single_round(
                             workload,
                             pre_advance_script,
                             run_dir / "pre_advance_script.log",
+                            scrcpy_path=config.scrcpy_path,
                         )
                         time.sleep(config.sampling.s3b_stability_seconds)
                     else:
@@ -2357,23 +2377,9 @@ def _run_single_round(
                         workload,
                         prepare_script,
                         run_dir / "prepare_script.log",
+                        scrcpy_path=config.scrcpy_path,
                     )
                     time.sleep(config.sampling.s3b_stability_seconds)
-                if (
-                    workload.d2 is not None
-                    and workload.d2.reference_image is not None
-                ):
-                    s3b_recorder = create_screen_recorder(
-                        client,
-                        config,
-                        capture_backend,
-                        run_id=run_id,
-                        capture_name="night_ui",
-                        local_path=run_dir / "d2_night_ui.mp4",
-                        record_seconds=workload.d2.record_seconds,
-                    )
-                    s3b_recorder.start()
-                    s3b_recorder_started = True
             else:
                 if prepare_script is not None:
                     run_hook_script(
@@ -2382,6 +2388,7 @@ def _run_single_round(
                         workload,
                         prepare_script,
                         run_dir / "prepare_script.log",
+                        scrcpy_path=config.scrcpy_path,
                     )
                 time.sleep(config.sampling.trim_seconds)
 
@@ -2396,6 +2403,26 @@ def _run_single_round(
                 "one live layer; suggested_selector="
                 f"{layer_discovery.recommended_selector!r}"
             )
+        # Start the S3b D2 recording only after layer discovery: on engines
+        # with many matching layers (Unity) discovery can exceed the 20s
+        # record window, which would end the recording before the workload
+        # loop emits its first night_ui_open tap.
+        if (
+            workload.workload_id == "S3b"
+            and workload.d2 is not None
+            and workload.d2.reference_image is not None
+        ):
+            s3b_recorder = create_screen_recorder(
+                client,
+                config,
+                capture_backend,
+                run_id=run_id,
+                capture_name="night_ui",
+                local_path=run_dir / "d2_night_ui.mp4",
+                record_seconds=workload.d2.record_seconds,
+            )
+            s3b_recorder.start()
+            s3b_recorder_started = True
 
         formal = _run_formal_capture(
             client=client,

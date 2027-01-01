@@ -63,7 +63,23 @@
       "recovery_dialog_reference": null,
       "d2_reference_overrides": {},
       "load_reference_overrides": {},
-      "workload_overrides": {}
+      "workload_overrides": {
+        "S2": {
+          "save_entry": "slot2_evening_bedroom"
+        },
+        "S3a": {
+          "save_entry": "slot2_evening_bedroom"
+        },
+        "S3b": {
+          "save_entry": "slot2_evening_bedroom",
+          "prepare_script": "../fixtures/macros/android_s3b_prepare.py",
+          "pre_advance_script": null,
+          "workload_script": "../fixtures/macros/android_s3b_loop.py"
+        },
+        "S4": {
+          "save_entry": "slot2_evening_bedroom"
+        }
+      }
     }
   ],
   "workloads": [

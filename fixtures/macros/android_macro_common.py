@@ -23,6 +23,17 @@ import numpy as np  # noqa: E402
 
 from scripts.pc.detect_tti import Roi, compute_mse, compute_ssim  # noqa: E402
 
+if __package__:
+    from .android_scrcpy_touch import (  # noqa: E402
+        ScrcpyTouchError,
+        ScrcpyTouchSession,
+    )
+else:
+    from android_scrcpy_touch import (  # noqa: E402
+        ScrcpyTouchError,
+        ScrcpyTouchSession,
+    )
+
 PROFILE_PATH = Path(__file__).with_name("android_profiles.json")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 ACTIVE_VIEWPORT_PATTERN = re.compile(
@@ -80,6 +91,31 @@ class ReferenceMatch:
 class CommandRunner(Protocol):
     def shell(self, arguments: Sequence[str]) -> str:
         ...
+
+
+class MultiTouchInjector(Protocol):
+    def tap_points(
+        self,
+        points: Sequence[tuple[int, int]],
+        screen_size: tuple[int, int],
+    ) -> None:
+        ...
+
+
+def _steps_need_multi_touch(steps: Sequence[Mapping[str, Any]]) -> bool:
+    return any(
+        isinstance(step, Mapping) and step.get("action") == "two_finger_tap"
+        for step in steps
+    )
+
+
+def _start_multi_touch_session() -> ScrcpyTouchSession:
+    try:
+        session = ScrcpyTouchSession.from_environment()
+        session.start()
+    except ScrcpyTouchError as exc:
+        raise AndroidMacroError(f"two_finger_tap unavailable: {exc}") from exc
+    return session
 
 
 class AdbMacroClient:
@@ -507,6 +543,7 @@ def execute_steps(
     screenshot_provider: Callable[[], bytes] | None = None,
     emit: Callable[[str], None] | None = None,
     event_callback: Callable[[str, str], None] | None = None,
+    multi_touch_provider: Callable[[], MultiTouchInjector] | None = None,
 ) -> None:
     checks = reference_checks or {}
 
@@ -670,6 +707,44 @@ def execute_steps(
                 ]
             )
             report(f"{label}: double_tap ({pixel_x}, {pixel_y})")
+        elif action == "two_finger_tap":
+            raw_points = step.get("at")
+            if (
+                not isinstance(raw_points, Sequence)
+                or isinstance(raw_points, (str, bytes))
+                or len(raw_points) != 2
+            ):
+                raise AndroidMacroError(
+                    f"{label}.at must be a list of two [x, y] points"
+                )
+            pixel_points: list[tuple[int, int]] = []
+            for point_index, point in enumerate(raw_points):
+                normalized_x, normalized_y = _require_normalized_xy(
+                    point, f"{label}.at[{point_index}]"
+                )
+                pixel_points.append(
+                    display.to_pixels(normalized_x, normalized_y)
+                )
+            if multi_touch_provider is None:
+                raise AndroidMacroError(
+                    f"{label} requires multi-touch injection support"
+                )
+            injector = multi_touch_provider()
+            try:
+                injector.tap_points(
+                    pixel_points, (display.width, display.height)
+                )
+            except ScrcpyTouchError as exc:
+                raise AndroidMacroError(
+                    f"{label} two_finger_tap failed: {exc}"
+                ) from exc
+            report(
+                f"{label}: two_finger_tap "
+                + ", ".join(
+                    f"({pixel_x}, {pixel_y})"
+                    for pixel_x, pixel_y in pixel_points
+                )
+            )
         elif action == "key":
             key_name = step.get("name")
             if not isinstance(key_name, str) or not key_name.strip():
@@ -811,16 +886,31 @@ def run_named_profile(
         print(f"[{timestamp}] {message}", flush=True)
 
     event_callback = d2_event_callback_from_environment()
-    execute_steps(
-        section["steps"],
-        runner=client,
-        display=display,
-        prompt=prompt,
-        reference_checks=reference_checks,
-        screenshot_provider=client.capture_screen_png,
-        emit=log_event,
-        event_callback=event_callback,
-    )
+    touch_session: ScrcpyTouchSession | None = None
+    if _steps_need_multi_touch(section["steps"]):
+        touch_session = _start_multi_touch_session()
+
+    def provide_multi_touch() -> MultiTouchInjector:
+        assert touch_session is not None
+        return touch_session
+
+    try:
+        execute_steps(
+            section["steps"],
+            runner=client,
+            display=display,
+            prompt=prompt,
+            reference_checks=reference_checks,
+            screenshot_provider=client.capture_screen_png,
+            emit=log_event,
+            event_callback=event_callback,
+            multi_touch_provider=(
+                provide_multi_touch if touch_session is not None else None
+            ),
+        )
+    finally:
+        if touch_session is not None:
+            touch_session.close()
     if runs_post_checks:
         run_dir_raw = os.environ.get("IMB_RUN_DIR", "").strip()
         run_dir = Path(run_dir_raw).resolve() if run_dir_raw else None
@@ -865,22 +955,37 @@ def run_workload_loop(profile_name: str) -> None:
     display = client.display(str(expected_orientation))
     deadline = time.monotonic()
     event_callback = d2_event_callback_from_environment()
-    while True:
-        started = time.monotonic()
-        execute_steps(
-            section["steps"],
-            runner=client,
-            display=display,
-            event_callback=event_callback,
-        )
-        elapsed = time.monotonic() - started
-        if elapsed > float(period):
-            raise AndroidMacroError(
-                f"{profile_name} cycle took {elapsed:.3f}s, exceeding "
-                f"the fixed {float(period):.3f}s period"
+    touch_session: ScrcpyTouchSession | None = None
+    if _steps_need_multi_touch(section["steps"]):
+        touch_session = _start_multi_touch_session()
+
+    def provide_multi_touch() -> MultiTouchInjector:
+        assert touch_session is not None
+        return touch_session
+
+    try:
+        while True:
+            started = time.monotonic()
+            execute_steps(
+                section["steps"],
+                runner=client,
+                display=display,
+                event_callback=event_callback,
+                multi_touch_provider=(
+                    provide_multi_touch if touch_session is not None else None
+                ),
             )
-        deadline += float(period)
-        time.sleep(max(0.0, deadline - time.monotonic()))
+            elapsed = time.monotonic() - started
+            if elapsed > float(period):
+                raise AndroidMacroError(
+                    f"{profile_name} cycle took {elapsed:.3f}s, exceeding "
+                    f"the fixed {float(period):.3f}s period"
+                )
+            deadline += float(period)
+            time.sleep(max(0.0, deadline - time.monotonic()))
+    finally:
+        if touch_session is not None:
+            touch_session.close()
 
 
 def read_interactive_prompt(message: str) -> str:

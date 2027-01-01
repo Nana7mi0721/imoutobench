@@ -332,7 +332,7 @@
     },
     "lwsmf": {
       "orientation": "landscape",
-      "note": "Calibrated on OnePlus PJZ110 at 3168x1440 landscape. Clean startup shows a title instruction before the main menu, and the first visible save row is the autosave; prepare dismisses the instruction and selects the second visible row. Android Back opens the return-to-title confirmation, so S3a/S3b close their data overlay with the game's mobile double-tap blank-space cancel gesture.",
+      "note": "Calibrated on OnePlus PJZ110 at 3168x1440 landscape. Unified evening-bedroom slot: prepare and s3b_prepare load visible save row 2 (slot 2, Day 62 22:00 evening bedroom); S3a toggles the bag panel and S3b toggles the status/skill panel; both close with the game's mobile double-tap blank-space cancel gesture plus one confirm tap. KEYCODE_BACK opens the return-to-title confirmation and must not be used.",
       "prepare": {
         "post_checks": [
           "bedroom"
@@ -399,10 +399,10 @@
         ]
       },
       "s3b_prepare": {
-        "note": "LWSMF's HBOX build has no midnight-save restriction, so S3b loads the late-night save in slot 04 (Day 125 23:40) directly instead of advancing from Slot 1.",
         "post_checks": [
           "load_target"
         ],
+        "note": "Unified evening-bedroom slot: S3b loads the same visible save row 2 (slot 2, Day 62 22:00 evening bedroom) directly, then runs the status-panel loop.",
         "steps": [
           {
             "action": "wait_for_reference",
@@ -411,7 +411,7 @@
             ],
             "timeout_seconds": 40.0,
             "poll_interval_seconds": 0.3,
-            "label": "wait for title instruction"
+            "label": "wait for title instruction before slot 2 load"
           },
           {
             "action": "tap",
@@ -423,7 +423,8 @@
           },
           {
             "action": "sleep",
-            "seconds": 2.0
+            "seconds": 2.0,
+            "label": ""
           },
           {
             "action": "tap",
@@ -435,19 +436,21 @@
           },
           {
             "action": "sleep",
-            "seconds": 1.2
+            "seconds": 1.2,
+            "label": ""
           },
           {
             "action": "tap",
             "at": [
               0.378788,
-              0.8125
+              0.440972
             ],
-            "label": "select late-night save data 4"
+            "label": "select evening bedroom save data 2"
           },
           {
             "action": "sleep",
-            "seconds": 0.7
+            "seconds": 0.7,
+            "label": ""
           },
           {
             "action": "tap",
@@ -456,41 +459,38 @@
               0.59375
             ],
             "d2_event": "save_load",
-            "label": "confirm load"
+            "label": "confirm load slot 2"
           },
           {
             "action": "sleep",
-            "seconds": 4.0
+            "seconds": 4.0,
+            "label": ""
           }
         ]
       },
       "s3a_loop": {
         "period_seconds": 2.0,
-        "note": "Calibrated on PJZ110 3168x1440: tap the bottom-right data button to open the stats overlay, then close it with the game's mobile double-tap blank-space cancel gesture. KEYCODE_BACK is not used because it opens the return-to-title confirmation.",
+        "note": "Evening bedroom bag loop (2.0s): tap the bottom-right bag button to open the bag panel, then close it with the game's mobile double-tap blank-space cancel gesture plus one confirm tap (verified 3 cycles on PJZ110). KEYCODE_BACK is not used because it opens the return-to-title confirmation.",
         "steps": [
           {
             "action": "tap",
             "at": [
-              0.852273,
-              0.895833
+              0.864899,
+              0.788889
             ],
-            "label": "open data overlay"
+            "label": "open bag panel"
           },
           {
             "action": "sleep",
             "seconds": 0.35
           },
           {
-            "action": "tap",
+            "action": "double_tap",
             "at": [
               0.5,
               0.958333
             ],
-            "label": "first blank tap to cancel data overlay"
-          },
-          {
-            "action": "sleep",
-            "seconds": 0.1
+            "label": "double-tap blank space to cancel overlay"
           },
           {
             "action": "tap",
@@ -498,7 +498,7 @@
               0.5,
               0.958333
             ],
-            "label": "second blank tap to cancel data overlay"
+            "label": "confirm blank-space cancel overlay"
           },
           {
             "action": "sleep",
@@ -508,32 +508,28 @@
       },
       "s3b_loop": {
         "period_seconds": 2.0,
-        "note": "Calibrated on PJZ110 3168x1440 at night: tap the bottom-right data button to open the stats overlay, then close it with the game's mobile double-tap blank-space cancel gesture. KEYCODE_BACK is not used because it opens the return-to-title confirmation.",
+        "note": "Evening bedroom status/skill panel loop (2.0s): tap the bottom-right status button to open the panel, then close it with the game's mobile double-tap blank-space cancel gesture plus one confirm tap (verified 3 cycles on PJZ110). KEYCODE_BACK is not used because it opens the return-to-title confirmation.",
         "steps": [
           {
             "action": "tap",
             "at": [
-              0.852273,
-              0.895833
+              0.864899,
+              0.919444
             ],
             "d2_event": "night_ui_open",
-            "label": "open night data overlay"
+            "label": "open status panel"
           },
           {
             "action": "sleep",
             "seconds": 0.35
           },
           {
-            "action": "tap",
+            "action": "double_tap",
             "at": [
               0.5,
               0.958333
             ],
-            "label": "first blank tap to cancel night data overlay"
-          },
-          {
-            "action": "sleep",
-            "seconds": 0.1
+            "label": "double-tap blank space to cancel overlay"
           },
           {
             "action": "tap",
@@ -541,7 +537,7 @@
               0.5,
               0.958333
             ],
-            "label": "second blank tap to cancel night data overlay"
+            "label": "confirm blank-space cancel overlay"
           },
           {
             "action": "sleep",
@@ -552,7 +548,7 @@
     },
     "lwsmf_unity": {
       "orientation": "landscape",
-      "note": "Calibrated on OnePlus PJZ110 at 3168x1440 landscape for third-party Unity 1.2.0-R24 (com.ji.mk1042791). The author added second-click confirmation: title continue uses double_tap (0.1s interval in one shell); slot row is selected once then load button loads on a single tap. KEYCODE_BACK exits to portrait launcher and must not be used. S3a toggles the bag button. S3b taps sister then dialogue to open the night choice menu and double-taps the blanket-tuck option to close it without advancing the day.",
+      "note": "Calibrated on OnePlus PJZ110 at 3168x1440 landscape for third-party Unity 1.2.0-R24 (com.ji.mk1042791). Unified evening-bedroom slot: prepare and s3b_prepare load save slot 2 (Day 62 22:00 evening bedroom). The author added second-click confirmation: title continue uses double_tap (0.1s interval in one shell); slot row is selected once then the Load button loads on a single tap. KEYCODE_BACK exits to portrait launcher and must not be used. S3a toggles the bag button. S3b opens the status panel with a single tap and closes it with a two-finger tap injected through scrcpy's control channel.",
       "prepare": {
         "post_checks": [
           "bedroom"
@@ -582,10 +578,10 @@
           {
             "action": "tap",
             "at": [
-              0.2149,
-              0.2618
+              0.405303,
+              0.261111
             ],
-            "label": "select save slot 01"
+            "label": "select save slot 2"
           },
           {
             "action": "sleep",
@@ -594,11 +590,11 @@
           {
             "action": "tap",
             "at": [
-              0.8175,
-              0.809
+              0.822601,
+              0.813194
             ],
             "d2_event": "save_load",
-            "label": "confirm load slot 01 save_load"
+            "label": "confirm load slot 2 save_load"
           },
           {
             "action": "sleep",
@@ -607,7 +603,7 @@
         ]
       },
       "s3b_prepare": {
-        "note": "Direct load of imported slot 02 (Day 125 23:40 late-night save).",
+        "note": "Unified evening-bedroom slot: direct load of save slot 2 (Day 62 22:00 evening bedroom) for S3b.",
         "post_checks": [
           "load_target"
         ],
@@ -636,10 +632,10 @@
           {
             "action": "tap",
             "at": [
-              0.4,
-              0.2618
+              0.405303,
+              0.261111
             ],
-            "label": "select late-night save slot 02"
+            "label": "select save slot 2"
           },
           {
             "action": "sleep",
@@ -648,11 +644,11 @@
           {
             "action": "tap",
             "at": [
-              0.8175,
-              0.809
+              0.822601,
+              0.813194
             ],
             "d2_event": "save_load",
-            "label": "confirm load slot 02 save_load"
+            "label": "confirm load slot 2 save_load"
           },
           {
             "action": "sleep",
@@ -667,8 +663,8 @@
           {
             "action": "tap",
             "at": [
-              0.8623,
-              0.7833
+              0.862058,
+              0.783333
             ],
             "label": "open bag data overlay"
           },
@@ -679,8 +675,8 @@
           {
             "action": "tap",
             "at": [
-              0.8623,
-              0.7833
+              0.862058,
+              0.783333
             ],
             "label": "close bag data overlay"
           },
@@ -692,44 +688,38 @@
       },
       "s3b_loop": {
         "period_seconds": 2.0,
-        "note": "Calibrated on PJZ110 3168x1440 night bedroom: tap sister to show the night prompt, then tap the dialogue area to open the mischief choice data overlay; close it with a double_tap on the blanket-tuck option (non-sleep option that returns to the exact clean night bedroom without advancing the day).",
+        "note": "Evening-bedroom status/skill panel loop (2.0s): single tap on the bottom-right status button opens the panel; a two-finger tap closes it. The two-finger tap is injected through scrcpy's control channel because adb shell input only injects single-pointer touches (verified 3 cycles on PJZ110). KEYCODE_BACK is not used because it exits the app to the portrait launcher.",
         "steps": [
           {
             "action": "tap",
             "at": [
-              0.2898,
-              0.6493
-            ],
-            "label": "tap sleeping sister for night prompt"
-          },
-          {
-            "action": "sleep",
-            "seconds": 0.3
-          },
-          {
-            "action": "tap",
-            "at": [
-              0.5,
-              0.9097
+              0.862058,
+              0.909722
             ],
             "d2_event": "night_ui_open",
-            "label": "open night mischief data overlay"
+            "label": "open status panel"
           },
           {
             "action": "sleep",
-            "seconds": 0.4
+            "seconds": 0.35
           },
           {
-            "action": "double_tap",
+            "action": "two_finger_tap",
             "at": [
-              0.5,
-              0.5229
+              [
+                0.315657,
+                0.486111
+              ],
+              [
+                0.631313,
+                0.486111
+              ]
             ],
-            "label": "close night choice data overlay via tuck-in option"
+            "label": "two-finger tap to close status panel"
           },
           {
             "action": "sleep",
-            "seconds": 0.3
+            "seconds": 0.15
           }
         ]
       }
@@ -795,10 +785,10 @@
         "note": "HBOX load menu defaults its highlight to the most recent save (slot 3); the first 150ms press selects a different slot and a second 150ms press on the highlighted slot actually loads it. S2/S3a select slot 2 then confirm; the D2 save_load event marks the second (load-triggering) press."
       },
       "s3b_prepare": {
-        "note": "Direct load of late-night save in HBOX slot 03 (row 1, column 3; Day 1 22:30 user-saved late-night bedroom).",
         "post_checks": [
           "load_target"
         ],
+        "note": "HBOX unified evening-bedroom slot: direct load of slot 2 (row 1, column 2; Day 2 20:00 evening bedroom) with the same two 150ms presses as prepare (first press selects the slot, second press loads it and carries the save_load D2 event).",
         "steps": [
           {
             "action": "wait_for_reference",
@@ -825,12 +815,25 @@
           {
             "action": "long_press",
             "at": [
-              0.5322,
-              0.2083
+              0.346907,
+              0.208333
+            ],
+            "duration_ms": 150,
+            "label": "select slot 2"
+          },
+          {
+            "action": "sleep",
+            "seconds": 0.6
+          },
+          {
+            "action": "long_press",
+            "at": [
+              0.346907,
+              0.208333
             ],
             "duration_ms": 150,
             "d2_event": "save_load",
-            "label": "load late-night slot 03 save_load"
+            "label": "load slot 2 save_load"
           },
           {
             "action": "sleep",
@@ -872,17 +875,17 @@
       },
       "s3b_loop": {
         "period_seconds": 2.0,
-        "note": "HBOX night loop: 150ms press on the bag chest opens the night bag data overlay and 150ms press on its title bar closes it, using the same gesture semantics as the daytime loop.",
+        "note": "Evening bedroom status-panel loop (2.0s): 150ms press on the bottom-right status button opens the status panel; 150ms press on the panel's round back-arrow button at the top-left closes it back to the clean evening bedroom (verified 3 cycles: open frames pixel-identical, closed header ROI matches the clean bedroom). 0ms taps and short-interval double taps trigger WebView pinch-zoom; KEYCODE_BACK opens the native exit dialog and must not be used.",
         "steps": [
           {
             "action": "long_press",
             "at": [
-              0.8523,
-              0.7833
+              0.852273,
+              0.919444
             ],
             "duration_ms": 150,
             "d2_event": "night_ui_open",
-            "label": "open night bag data overlay"
+            "label": "open status panel"
           },
           {
             "action": "sleep",
@@ -891,11 +894,11 @@
           {
             "action": "long_press",
             "at": [
-              0.363,
-              0.281
+              0.135732,
+              0.205556
             ],
             "duration_ms": 150,
-            "label": "close night bag data overlay"
+            "label": "close status panel via back arrow"
           },
           {
             "action": "sleep",
